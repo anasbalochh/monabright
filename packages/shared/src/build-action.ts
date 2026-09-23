@@ -34,6 +34,22 @@ export interface OrgScopedDb {
    * tenant's rows is not the capability this interface exists to withhold.
    */
   selectMany<T>(table: string, match: Record<string, unknown>): Promise<T[]>;
+  /**
+   * Change a row that already exists.
+   *
+   * Added for appointment.enable, which writes a reminder schedule onto the
+   * org — a column on a row nobody here created.
+   *
+   * Worth being explicit about what that means for rollback, because it is the
+   * one place an action can leave something behind. An Effect is what rollback
+   * deletes, so an update returns none: undoing a failed plan must not delete
+   * the org. The cost is that a column written by a plan that later failed
+   * keeps its new value. For a reminder schedule that is the right trade — a
+   * stale schedule is a small wrong thing and a deleted org is a catastrophic
+   * one — but an action that updates something a client depends on being
+   * correct should think twice and probably insert instead.
+   */
+  update(table: string, id: string, patch: Record<string, unknown>): Promise<void>;
   deleteById(table: string, id: string): Promise<void>;
 }
 

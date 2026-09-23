@@ -845,10 +845,94 @@ export const a2pRegister = defineAction({
   },
 });
 
+/**
+ * Appointment reminders.
+ *
+ * The one pattern in the build library that nothing else here could express.
+ * Every other follow-up runs forwards from an enrolment — so many hours after
+ * a lead arrived. A reminder runs backwards from a booked time: two hours
+ * before, the day before. The library is specific that they count from the
+ * real booked time, and a sequence cannot say that.
+ *
+ * So the offsets are negative minutes, and the schedule is stored once per
+ * business. Each appointment lays out its own reminder rows from it when it is
+ * booked, which is what lets a reschedule move the ones that have not gone and
+ * leave the ones that have.
+ */
+export const appointmentEnable = defineAction({
+  id: 'appointment.enable',
+  description:
+    'Set up appointment reminders: what goes out and how long before the meeting. Use when ' +
+    'the owner books appointments. Offsets are negative minutes — -1440 is the day before, ' +
+    '-120 is two hours before.',
+  requires: ['consent.enable'],
+  input: z.object({
+    reminders: z
+      .array(
+        z.object({
+          /**
+           * Negative is before the meeting, which is nearly all of them.
+           *
+           * Bounded at a week either side. A reminder eight days out is not a
+           * reminder, and the bound catches a sign error — +120 instead of
+           * -120 — that would otherwise be discovered by a message arriving
+           * two hours after somebody's meeting.
+           */
+          offsetMinutes: z.number().int().min(-10_080).max(10_080),
+          /**
+           * The wording. `{when}` becomes the full date and time in the
+           * CONTACT's timezone, `{time}` just the time, `{first_name}` their
+           * name, `{location}` the link or address.
+           */
+          body: z.string().min(1).max(1200),
+        }),
+      )
+      .min(1)
+      .max(6),
+  }),
+  preview: ({ reminders }) => {
+    const describe = (m: number) => {
+      const mins = Math.abs(m);
+      const unit = mins >= 1440 ? `${Math.round(mins / 1440)} day` : mins >= 60 ? `${Math.round(mins / 60)} hour` : `${mins} minute`;
+      const plural = unit.startsWith('1 ') ? unit : `${unit}s`;
+      return m === 0 ? 'at the time' : m < 0 ? `${plural} before` : `${plural} after`;
+    };
+    return (
+      `Remind people about their appointments ${reminders.map((r) => describe(r.offsetMinutes)).join(', ')}` +
+      ', in their own timezone.'
+    );
+  },
+  async apply(ctx, input): Promise<Effect[]> {
+    /**
+     * Written onto the org rather than as rows of its own.
+     *
+     * One schedule per business, so a table would be a table pretending to be
+     * a column. It also means a rebuild replaces the schedule rather than
+     * accumulating a second copy of it — and because appointments materialise
+     * their own reminders at booking time, changing this affects the next
+     * meeting booked and not the ones already arranged. That is the right way
+     * round: somebody who has already been told when their reminder is coming
+     * should not have it moved by a build they never saw.
+     */
+    await ctx.db.update('orgs', ctx.orgId, {
+      appointment_reminders: input.reminders.map((r) => ({
+        offsetMinutes: r.offsetMinutes,
+        body: r.body,
+      })),
+    });
+
+    // No effect row: this updates a column on a row that already exists and
+    // was not created here. Rollback deletes effects, and deleting the org
+    // would be a considerably worse outcome than a stale reminder schedule.
+    return [];
+  },
+});
+
 export const ALL_ACTIONS = [
   consentEnable,
   notifyEnable,
   a2pRegister,
+  appointmentEnable,
   triggerCreate,
   pipelineCreate,
   fieldDefine,

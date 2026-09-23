@@ -86,6 +86,11 @@ export class MemoryDb implements OrgScopedDb {
     ) as T[];
   }
 
+  async update(table: string, id: string, patch: Record<string, unknown>): Promise<void> {
+    const row = this.table(table).get(id);
+    if (row) this.table(table).set(id, { ...row, ...patch });
+  }
+
   async deleteById(table: string, id: string): Promise<void> {
     this.table(table).delete(id);
   }

@@ -547,6 +547,103 @@ try {
       // No snapshots yet is a dashboard on its first day, not an error.
       ok('and says nothing is recorded yet rather than showing zero', view?.snapshotCount === 0);
     }
+
+    // ------------------------------------ appointments, counting backwards
+    //
+    // The one pattern nothing else here could express. Every other follow-up
+    // runs forwards from an enrolment; a reminder runs backwards from a booked
+    // time, and the difference only shows up when somebody moves a meeting.
+    {
+      const { bookAppointment, rescheduleAppointment, markAppointment, appointmentsFor } =
+        await import('../packages/web/server/appointments.js');
+      const { sweepAppointmentsWith } = await import('@monabright/messaging');
+
+      const planId = await newPlanRow();
+      const built = await applyPlan(orgId, planId, {
+        actions: [
+          { actionId: 'consent.enable', input: CONSENT },
+          {
+            actionId: 'appointment.enable',
+            input: {
+              reminders: [
+                { offsetMinutes: -1440, body: 'Hi {first_name}, our call is tomorrow at {time}.' },
+                { offsetMinutes: -120, body: 'Join here in two hours: {location}' },
+              ],
+            },
+          },
+        ],
+      });
+      ok('a reminder schedule can be built', built.ok, built.failedAt ? JSON.stringify(built.failedAt) : '');
+
+      const contact = await withOrg(orgId, (db) =>
+        db.selectOne<{ id: string }>('contacts', { phone: '+15551230003' }),
+      );
+
+      const soon = new Date(Date.now() + 3 * 24 * 3600_000);
+      const booked = await bookAppointment(orgId, {
+        contactId: contact!.id,
+        startsAt: soon,
+        kind: 'intro call',
+        location: 'https://meet.example.com/asha',
+        timezone: 'America/Chicago',
+      });
+      ok('an appointment can be booked', booked.ok, booked.ok ? '' : booked.error);
+      ok('and lays out its reminders', booked.ok && booked.reminders === 2, booked.ok ? String(booked.reminders) : '');
+
+      // The times are the meeting's, not the booking's.
+      const [apt] = await appointmentsFor(orgId);
+      const start = new Date(apt!.startsAt).getTime();
+      const dayBefore = apt!.reminders.find((r) => r.offsetMinutes === -1440)!;
+      ok(
+        'due 24 hours before the meeting',
+        Math.round((start - new Date(dayBefore.dueAt).getTime()) / 60000) === 1440,
+      );
+
+      // A time in the past would make every reminder due at once.
+      const past = await bookAppointment(orgId, { contactId: contact!.id, startsAt: new Date(Date.now() - 3600_000) });
+      ok('a meeting in the past is refused', !past.ok, past.ok ? '' : past.error);
+
+      // Nothing is due yet, three days out.
+      const quiet = await sweepAppointmentsWith(
+        await withOrg(orgId, async (db) => db),
+        { provider: { name: 'x', async send() { return { providerId: 's', simulated: true }; }, async campaignStatus() { return 'approved' as const; } } },
+      );
+      ok('nothing fires before it is due', quiet.due === 0, `${quiet.due} due`);
+
+      /**
+       * Moving the meeting. The reminders move with it — and this is the case
+       * that a computed schedule gets wrong, because it cannot tell which of
+       * them has already gone out.
+       */
+      const later = new Date(Date.now() + 6 * 24 * 3600_000);
+      const moved = await rescheduleAppointment(orgId, apt!.id, later);
+      ok('an appointment can be moved', moved.ok, moved.error);
+      ok('and its unsent reminders move too', moved.moved === 2, String(moved.moved));
+
+      const [after] = await appointmentsFor(orgId);
+      const movedStart = new Date(after!.startsAt).getTime();
+      const movedDayBefore = after!.reminders.find((r) => r.offsetMinutes === -1440)!;
+      ok(
+        'still 24 hours before, at the new time',
+        Math.round((movedStart - new Date(movedDayBefore.dueAt).getTime()) / 60000) === 1440,
+      );
+
+      /**
+       * Marking a no-show cancels what has not gone out.
+       *
+       * Without this, somebody who did not turn up gets "your call is in two
+       * hours" afterwards — and that is the message that loses a client.
+       */
+      const marked = await markAppointment(orgId, after!.id, 'no_show');
+      ok('a no-show can be recorded', marked.ok, marked.error);
+      ok('and its pending reminders are cancelled', marked.cancelledReminders === 2, String(marked.cancelledReminders));
+
+      const stale = await sweepAppointmentsWith(
+        await withOrg(orgId, async (db) => db),
+        { provider: { name: 'x', async send() { return { providerId: 's', simulated: true }; }, async campaignStatus() { return 'approved' as const; } } },
+      );
+      ok('so nothing is left to send', stale.due === 0 && stale.sent === 0);
+    }
   }
 } catch (err) {
   console.error('\n  ERROR:', err instanceof Error ? err.message : err);
