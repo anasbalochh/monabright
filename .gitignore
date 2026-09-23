@@ -1,0 +1,22 @@
+node_modules/
+dist/
+.next/
+.turbo/
+
+# Secrets. The example file is committed; nothing else is.
+.env
+.env.*
+!.env.example
+
+# Local Supabase
+supabase/.branches/
+supabase/.temp/
+
+# Captured portal HTML used as extraction fixtures may contain a real
+# agent's client data. Fixtures are redacted and committed deliberately,
+# never dropped in by accident.
+fixtures/raw/
+
+*.log
+.DS_Store
+Thumbs.db

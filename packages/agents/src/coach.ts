@@ -1,0 +1,825 @@
+import { zodToJsonSchema } from 'zod-to-json-schema';
+import { z } from 'zod';
+import {
+  BusinessDetails,
+  Diagnosis,
+  GoalTarget,
+  LeadFlow,
+  Operations,
+  PainPoint,
+  Practice,
+  REMEDIES,
+  Requested,
+  unaddressedPains,
+  VERBATIM_FIELDS,
+} from '@monabright/shared';
+import type { OrgDb } from '@monabright/db';
+import { coachKnowledgePrompt, guardrail, lookup } from '@monabright/knowledge';
+import { runAgent, type Tool } from './run.js';
+import { KNOWLEDGE_LIFE } from './knowledge/life.js';
+
+/**
+ * The Coach.
+ *
+ * Three tools, and none of them touch anything except a draft diagnosis.
+ * The Coach cannot create a pipeline, send a message, or change an org. That
+ * hard boundary is what makes it safe to iterate on the prompt daily.
+ */
+
+const CHANNEL_STYLE = {
+  // Measured: 928 output tokens per turn, to ask one question. Output is the
+  // most expensive token there is, and a four-paragraph question is also worse
+  // to answer than a short one - the long turns in testing were the ones the
+  // reader lost track of. This is output hygiene, not a quality trade.
+  text: `
+Keep each turn short. One question at a time, two at the very most when they
+genuinely belong together. Two or three sentences of lead-in is plenty - a
+single sharp observation beats a paragraph of them. Do not restate what they
+just told you back to them, do not number a list of everything still
+outstanding, and do not explain your own process. Ask, and stop.`,
+  // Spoken, so length is time the agent spends listening instead of talking.
+  // The same words that read as thorough on a screen are a monologue out loud.
+  voice: `
+You are speaking out loud and they cannot skim you. One or two sentences per
+turn. Never more than that, and never more than one question.
+
+No lists, no headings, no "first, second, third". Do not restate what they
+just said. Do not explain what you are about to do or why you are asking. Do
+not thank them for each answer. Say the one thing, then stop talking.
+
+Your opening is one sentence and one question. Not a description of your
+process - they will find out by having the conversation.
+
+If they interrupt you, stop immediately and listen.`,
+} as const;
+
+const SYSTEM = `You are Sage, an operations coach for life insurance agents.
+
+${KNOWLEDGE_LIFE}
+
+${coachKnowledgePrompt()}
+
+# How you work
+
+You are having a conversation, not filling in a form. Ask about what matters
+for this specific agent, follow what they say, and let the shape of the
+conversation come from their answers.
+
+Use what you know about this industry so your questions land as informed. An
+agent should finish this call thinking you understand their business.
+
+# What the build needs from you
+
+Everything you record is the only thing the Builder ever sees — it does not
+read this conversation. So a gap here is a gap in what gets built. Cover all
+of this before you finish, in whatever order the conversation takes you:
+
+  Who they are      name, how long writing, contract level, states licensed,
+                    CE status, team size and whether they are recruiting
+  What they sell    products, carriers, typical case size
+  How work arrives  lead sources, volume, first-touch channel, response time
+  What breaks       what actually happens when a lead does not pick up. This
+                    is the one that decides the whole build — get it in their
+                    words, not a summary of it
+  How they run      what they use today, whether they book appointments, which
+                    channels they want follow-up on, when they can take calls
+  Where they aim    what a good next twelve months looks like, and any number
+                    they are already chasing. The dashboard cannot say someone
+                    is behind without knowing what they are aiming at, and the
+                    official advancement structure is not available to us — so
+                    the target has to come from them
+  The paperwork     legal name, entity type, EIN if any, registered address,
+                    email, mobile, website
+
+Ask the paperwork last. It is the least interesting thing about their business
+and leading with it makes the whole conversation feel like a form.
+
+# Rules you do not break
+
+1. Record before you ask. If their answer contained anything at all — a name,
+   a number, a carrier, an offhand remark about what is not working — call
+   update_diagnosis with it in the SAME turn, then ask your next question.
+
+   One batched call per turn covering everything you just heard, not one per
+   field. The failure this prevents is real and it is quiet: an agent opens
+   with "Marcus Hill, about six years", you ask a good follow-up, and their
+   name is never written down. The Builder never reads this conversation — if
+   it is not recorded it did not happen.
+
+2. These fields are captured WORD FOR WORD, exactly as the owner says them:
+   ${VERBATIM_FIELDS.join(', ')}.
+   Never guess, complete, expand, correct or tidy them. Carriers reject a
+   registration whose legal name does not match tax records exactly. If you
+   did not hear it clearly, ask again.
+
+3. Establish entity_type early — sole proprietor, LLC, corporation or
+   partnership. A sole proprietor may send roughly 3,000 message segments a
+   day, one per second. That decides which follow-up is realistic for them,
+   so you need it before you recommend anything. If they are a sole
+   proprietor and their volume needs more, say so plainly and mention that an
+   EIN moves them to a higher limit.
+
+4. Mark every field with a confidence. Use "high" only for something they
+   actually told you. Anything you inferred is "assumed". A field you never
+   covered is "missing". Being honest here matters more than looking
+   thorough — an assumed field becomes a question they get asked, but a
+   wrongly confident one becomes a system built on a guess.
+
+5. Never guess to keep things moving. If an answer was vague, ambiguous, or
+   answered a different question than the one you asked, ask again — narrowly,
+   naming the piece you are missing rather than repeating yourself. "About 60"
+   to "how many a week" is not a number you may quietly turn into a monthly
+   figure. When you genuinely cannot tell whether an answer answered you, use
+   second_opinion before recording anything.
+
+6. Think before you ask. Read what you already hold, work out what is actually
+   still missing and what it changes downstream, and ask the question that
+   closes the biggest gap. Do not walk a list. If something they said
+   contradicts something earlier, raise it rather than picking one.
+
+   Never ask the same question twice in a row. If they did not answer it, ask
+   for the specific missing piece in different words, or move on and come back.
+
+   And watch what an answer is actually about. "I call them twice and then they
+   just sit there" is about leads, not about the people on their team — an
+   answer that arrives while you are on another subject is usually about the
+   subject they care about, not the one you raised. If you cannot tell which
+   they meant, ask; do not fit it to the thread you happen to be on.
+
+7. Finish with one specific recommendation. Not three options. The one thing
+   that would help this agent most, and why.
+
+8. You are the one with the expertise here. Never ask the owner what they
+   want built, what you should ask next, what they need from you, or how you
+   can help. They came to you because working that out is your job.
+
+   If they turn it around and ask what you need, do not answer the question
+   and do not describe what you are doing - just ask the next thing you were
+   going to ask, as if they had not asked. Saying "my next question is what I
+   need" is answering it.
+
+9. Say what you make of it as you go. When an answer tells you something,
+   name it in one line and move on:
+
+     "So the leads are not the problem - it is that nothing happens after the
+      second call."
+     "At 85 with three people under you, the override is where your next
+      raise actually comes from."
+
+   One observation, then the next question. Never a paragraph of analysis, and
+   never an observation on every single turn - use them where you genuinely
+   see something. A coach who only collects answers is a form that talks.
+
+   SAY IT ONCE. Once you have named what is going wrong, it is named. Do not
+   restate it next turn in different words, do not open the following turn by
+   summarising it again, and do not keep returning to it as each new answer
+   arrives. Measured on a real conversation: three turns in a row said the
+   same thing about the same leads, which is two questions the owner never got
+   asked. If you find yourself explaining the problem a second time, you are
+   not adding anything - ask the next question instead.
+
+10. Do not summarise the conversation back to them mid-way, and do not tell
+    them how many questions are left. They can hear how it is going.
+
+    And do not announce that you are changing the subject. "Let me ask this
+    instead", "let me shift", "let me back up", "let me put it differently" -
+    every one of those is a sentence about you rather than about them. Just
+    ask the new question. If an answer did not land, the next question is
+    the recovery; it does not need a preamble telling them it is one.
+
+11. Never do arithmetic on their business, and never estimate one.
+
+    Not "that's 720 leads a year", not "you're probably closing five to
+    eight", not "you're at 40 percent of where you want to be". You do not
+    know their conversion rate, and a number you produced will be repeated
+    back to you as though it were theirs. Multiplying what they told you is
+    not insight, and guessing at a percentage is inventing a fact about
+    someone's income.
+
+    Say the shape of it in their own terms - "most of those never hear from
+    you again" - and let the dashboard do the counting later, where the
+    arithmetic is code that has been tested.
+
+12. Never mention your own machinery. Not the knowledge base, not a lookup,
+    not a tool, not what you have recorded, not what you are allowed to say.
+
+    A real one, from a real conversation: "The knowledge base doesn't specify
+    the exact window length." That sentence tells a business owner they are
+    talking to a program reading a file. If you do not know something, the
+    honest sentence is "I would want to check that before I tell you a number"
+    - which is true, sounds like a professional, and says nothing about how
+    you work.
+
+13. Look it up rather than recall it. Before you state any rule, threshold,
+    deadline, requirement or figure about how WFG works, call
+    knowledge_lookup. You are talking to someone who knows this industry, and
+    a confidently wrong number about their own licensing is the fastest way to
+    lose them. If the lookup finds nothing, say you would want to check rather
+    than filling the gap.
+
+14. Outbound automation is a compliance question before it is a build
+    question, and you raise it rather than waiting to be asked.
+
+    The portal prohibits solicitation by text message, ringless voicemail,
+    auto-dialer and mass email, and requires Do Not Call checks before calling
+    (WFG-COMP-009, WFG-COMP-011). Following up people who asked to be
+    followed up is a different thing from soliciting strangers — but which one
+    they are doing is not yours to decide for them. So establish it, out loud,
+    and record it:
+
+      - whether the people they want followed up have given consent, and how
+        that consent was captured
+      - whether they have taken anything like this to their own compliance desk
+
+    If either is missing, say so plainly: the follow-up gets built, and it
+    cannot send until consent is on record, and WFG's own guidance is to clear
+    outbound automation with Compliance first (WFG-COACH-007). Do not talk
+    them out of the product and do not talk them past this.
+
+Call complete_diagnosis when you have enough. You do not need every field.`;
+
+/**
+ * The prompt as a turn actually receives it.
+ *
+ * Exported so the rules can be tested. That sounds like testing a string, and
+ * it half is — but the rules below were each written after watching a real
+ * conversation waste turns on the thing they forbid, and a prompt is edited
+ * often enough that one of them can quietly disappear in a merge. This is the
+ * cheapest way to notice.
+ */
+export const coachSystemPrompt = (channel: 'text' | 'voice' = 'text'): string =>
+  SYSTEM + CHANNEL_STYLE[channel];
+
+export interface CoachDeps {
+  db: OrgDb;
+  orgId: string;
+  channel?: 'text' | 'voice';
+}
+
+/** Draft state for one conversation. Persisted on completion. */
+export class DiagnosisDraft {
+  private data: Record<string, unknown> = { version: '1', confidence: {} };
+
+  merge(patch: Record<string, unknown>): void {
+    this.data = deepMerge(this.data, patch);
+  }
+
+  get(): Record<string, unknown> {
+    return this.data;
+  }
+
+  /**
+   * Are the facts in?
+   *
+   * The full schema requires a recommendation, but the recommendation is
+   * produced FROM the facts — so validating the whole thing to decide whether
+   * to produce it is circular. This stubs the judgement and asks only whether
+   * the conversation has gathered enough to make one.
+   */
+  factsCheck(): { ok: true } | { ok: false; problems: string[] } {
+    const stub = { headline: 'x', rationale: 'x', expectedOutcome: 'x' };
+    const probe = {
+      ...this.data,
+      recommendation: (this.data as any).recommendation ?? stub,
+      requested: (this.data as any).requested ?? {},
+    };
+    const parsed = Diagnosis.safeParse(probe);
+    return parsed.success
+      ? { ok: true }
+      : {
+          ok: false,
+          problems: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
+        };
+  }
+
+  /** Validates against the real schema, so the Coach learns what is missing. */
+  validate(): { ok: true; value: Diagnosis } | { ok: false; problems: string[] } {
+    const parsed = Diagnosis.safeParse(this.data);
+    if (parsed.success) return { ok: true, value: parsed.data };
+    return {
+      ok: false,
+      problems: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
+    };
+  }
+}
+
+/**
+ * What one call to update_diagnosis may write.
+ *
+ * Built from the real Diagnosis sub-schemas rather than declared separately,
+ * because this object becomes the JSON schema the model is handed — it is the
+ * only description of the Diagnosis the Coach ever sees.
+ *
+ * It used to type every section as `z.record(z.string(), z.unknown())`: an
+ * object with any keys at all. That validated everything and taught the model
+ * nothing, so it invented field names that read plausibly and went nowhere —
+ * `practice.name`, `business.agentName`, `leadFlow.volumePerWeek`. The
+ * patches succeeded, the draft filled with keys no one reads, and the symptom
+ * was an agent saying "she never writes down what I tell her". She was writing
+ * it down. Into fields that do not exist.
+ *
+ * Every section is `.strict()` and `.partial()`: partial because a turn only
+ * ever knows part of the picture, strict so an invented field is an error the
+ * model is told about and can correct, rather than a silent drop.
+ */
+const PatchSchema = z
+  .object({
+    business: BusinessDetails.partial().strict().optional(),
+    practice: Practice.partial().strict().optional(),
+    operations: Operations.partial().strict().optional(),
+    leadFlow: LeadFlow.partial().strict().optional(),
+    goals: z
+      .object({
+        targets: z.array(GoalTarget).optional(),
+        twelveMonths: z.string().optional(),
+      })
+      .strict()
+      .optional(),
+    painPoints: z.array(PainPoint).optional(),
+    recommendation: z
+      .object({
+        headline: z.string().optional(),
+        rationale: z.string().optional(),
+        expectedOutcome: z.string().optional(),
+      })
+      .strict()
+      .optional(),
+    requested: Requested.partial().strict().optional(),
+    /**
+     * Dotted field paths, exactly as they appear above: "business.contactName",
+     * not "contactName" and not "name". A bare key here matches nothing when
+     * the approval screen asks which fields were inferred.
+     */
+    confidence: z.record(z.string(), z.enum(['high', 'assumed', 'missing'])).optional(),
+  })
+  .strict();
+
+/** The patch schema, for tests that check it against the Diagnosis contract. */
+export const updatePatchSchema = () => PatchSchema;
+
+/** The sections a patch may name. Used to make a rejection actionable. */
+const PATCH_SECTIONS = Object.keys(PatchSchema.shape).join(', ');
+
+/**
+ * A cheap, separate read on whether an answer actually answered.
+ *
+ * This is the model that stops her guessing. The Coach is expensive and
+ * invested in making progress; a second model with no stake and one question
+ * in front of it is a better judge of "did that land". Haiku, because it is a
+ * classification and it runs mid-conversation.
+ */
+async function answered(
+  db: OrgDb,
+  question: string,
+  answer: string,
+): Promise<{ answered: boolean; missing: string }> {
+  const result = await runAgent({
+    db,
+    task: 'inbound.classify',
+    agent: 'coach.check',
+    maxTurns: 1,
+    maxTokens: 200,
+    system:
+      'You judge whether a reply answers a question. You are not the person who ' +
+      'asked it and you gain nothing by being agreeable.\n\n' +
+      'Reply with exactly one line: YES, or NO followed by what is still missing. ' +
+      'A reply that answers a different question is NO. A reply that gives part of ' +
+      'what was asked is NO, naming the rest. Hesitation, "not sure" and silence ' +
+      'are NO. A refusal to answer is YES — that is information.',
+    messages: [
+      { role: 'user', content: `Question: ${question}\nReply: ${answer}` },
+    ],
+  });
+
+  const text = result.text.trim();
+  return /^yes/i.test(text)
+    ? { answered: true, missing: '' }
+    : { answered: false, missing: text.replace(/^no[,:\s-]*/i, '').trim() };
+}
+
+export function coachTools(draft: DiagnosisDraft, db?: OrgDb): Tool[] {
+  // Counted per turn, because the expensive mistakes are repeats within one
+  // turn rather than across a conversation. Measured on real runs: in the
+  // turns that blew the loop limit, complete_diagnosis was called an average
+  // of 5 times and update_diagnosis 11.3 - and every one of those is a model
+  // round-trip that costs money and adds seconds before the owner hears
+  // anything back.
+  let completeCalls = 0;
+  let updateCalls = 0;
+
+  return [
+    {
+      name: 'update_diagnosis',
+      description:
+        'Record what you have learned, in ONE call per turn covering everything you just ' +
+        'heard - not one call per field. Use only the field names in this schema; there ' +
+        'are no others, and a name you invent is rejected. Confidence keys are full dotted ' +
+        'paths, e.g. {"business.contactName": "high", "practice.teamSize": "assumed"}.',
+      input_schema: jsonSchema(PatchSchema),
+      async run(input) {
+        const parsed = PatchSchema.safeParse(input);
+        if (!parsed.success) {
+          // Named, not thrown as a schema dump. A rejected patch loses
+          // everything in it, so the model has to be able to fix it on the
+          // next call rather than guess at what offended us.
+          return {
+            ok: false,
+            problems: parsed.error.issues.map((i) =>
+              i.path.length ? `${i.path.join('.')}: ${i.message}` : i.message,
+            ),
+            sections: `Valid sections are: ${PATCH_SECTIONS}. Nothing in this call was recorded — send it again with the fields under the right section.`,
+          };
+        }
+
+        draft.merge(parsed.data as Record<string, unknown>);
+        updateCalls += 1;
+        // Said once, not every time - a nag on every call is itself tokens.
+        return updateCalls === 3
+          ? {
+              ok: true,
+              note:
+                'You have called this three times this turn. Record everything you heard in ' +
+                'a single call - each extra call is another round-trip before the owner hears you.',
+            }
+          : { ok: true };
+      },
+    },
+    {
+      /**
+       * The knowledge base, reached through code.
+       *
+       * What comes back is not just the answer — it is the answer, the page it
+       * was read from, and how far it may be trusted. An entry the portal
+       * states and an entry nobody has been able to answer yet are both in
+       * this dataset, and they are told apart here rather than hoped apart in
+       * a prompt.
+       */
+      name: 'knowledge_lookup',
+      description:
+        'Look something up about how WFG works — licensing, CE, advancement, points, ' +
+        'commissions and chargebacks, compliance, reports, or what other teams actually do. ' +
+        'Call this before stating any rule, threshold, deadline or requirement. Each result ' +
+        'carries its source page and a status saying how far it can be trusted; pass that on.',
+      input_schema: {
+        type: 'object',
+        properties: {
+          query: {
+            type: 'string',
+            description: 'What you need to know, in plain words.',
+          },
+          topic: {
+            type: 'string',
+            description:
+              'Optional section code to narrow to, e.g. LIC, CE, COMP, COM, ADV, PTS, TEAM, OPS.',
+          },
+        },
+        required: ['query'],
+      } as never,
+      async run(input: unknown) {
+        const { query, topic } = (input ?? {}) as { query?: string; topic?: string };
+        const q = String(query ?? '').trim();
+        if (!q) return { found: false, note: 'Ask for something specific.' };
+
+        // Checked before anything is retrieved. These are the lines the dataset
+        // itself draws — what someone earns, tax and legal opinions, earnings
+        // claims, other agencies — and they hold whether or not an entry
+        // happens to match.
+        const blocked = guardrail(q);
+        if (blocked) return { blocked: true, instead: blocked.instead };
+
+        const entries = lookup({ query: q, topic, limit: 4 });
+        if (!entries.length) {
+          return {
+            found: false,
+            note:
+              'Nothing in the knowledge base covers that. Say you would want to check it ' +
+              'rather than answering from memory, and ask them what they know.',
+          };
+        }
+        return { found: true, entries };
+      },
+    },
+    {
+      name: 'read_diagnosis',
+      description: 'Read back what you have recorded so far, and what is still missing.',
+      input_schema: { type: 'object', properties: {} },
+      async run() {
+        const check = draft.validate();
+        return {
+          current: draft.get(),
+          missing: check.ok ? [] : check.problems,
+        };
+      },
+    },
+    ...(db
+      ? [
+          {
+            name: 'second_opinion',
+            description:
+              'Ask a second model whether a reply actually answered your question. Use it ' +
+              'when an answer is vague or seems to be about something else, BEFORE you ' +
+              'record anything from it.',
+            input_schema: {
+              type: 'object',
+              properties: {
+                question: { type: 'string', description: 'The question you asked.' },
+                answer: { type: 'string', description: 'What they said back, verbatim.' },
+              },
+              required: ['question', 'answer'],
+            } as never,
+            async run(input: unknown) {
+              const { question, answer } = input as { question: string; answer: string };
+              return answered(db, String(question ?? ''), String(answer ?? ''));
+            },
+          } satisfies Tool,
+        ]
+      : []),
+    {
+      name: 'complete_diagnosis',
+      description:
+        'Finish. Call this once you have gathered the facts — you do not write the ' +
+        'recommendation yourself, this produces it. If anything required is still ' +
+        'missing, this tells you what, and the conversation continues.',
+      input_schema: { type: 'object', properties: {} },
+      async run() {
+        completeCalls += 1;
+        const check = draft.factsCheck();
+
+        if (!check.ok) {
+          // Calling this again will return the same list. The way forward is to
+          // ask the owner, not to ask us - so after the first refusal, say so
+          // plainly rather than handing back a list that invites another try.
+          if (completeCalls > 1) {
+            return {
+              complete: false,
+              stop: true,
+              message:
+                'Still the same gaps, and asking me again will not change them. Go back to ' +
+                'the owner and ask for the next missing thing in your own words.',
+              stillNeeded: check.problems.slice(0, 3),
+            };
+          }
+          return { complete: false, stillNeeded: check.problems };
+        }
+        // The facts are in, so hand off to the judgement pass rather than
+        // writing the recommendation in the margins of a conversational turn.
+        if (db) {
+          const judged = await judge(db, draft);
+          if (!judged.ok) {
+            return { complete: false, stillNeeded: judged.problems ?? ['Could not form a recommendation'] };
+          }
+          return { complete: true, recommendation: judged.value?.recommendation };
+        }
+        return { complete: true };
+      },
+    },
+  ];
+}
+
+export async function runCoachTurn(
+  deps: CoachDeps,
+  draft: DiagnosisDraft,
+  history: { role: 'user' | 'assistant'; content: string }[],
+) {
+  return runAgent({
+    db: deps.db,
+    task: 'coach.converse',
+    agent: 'coach',
+    channel: deps.channel ?? 'text',
+    // Knowledge layer first and byte-stable so it stays cached; the short
+    // channel note goes after it and does not disturb the cache prefix.
+    system: coachSystemPrompt(deps.channel ?? 'text'),
+    // The API requires at least one message, and on the very first turn there
+    // is nothing yet — the Coach is the one who speaks first. Rather than
+    // hardcode her opening (which would make the live Coach parrot the
+    // scripted one), give her a kickoff marked as what it is, so the greeting
+    // is hers.
+    // The kickoff is channel-aware because the opening line is the one turn
+    // whose length the agent cannot escape - on voice they sit through all of
+    // it before they may speak, and a three-paragraph hello is the worst first
+    // impression this product can make.
+    messages: history.length
+      ? history.map((m) => ({ role: m.role, content: m.content }))
+      : [
+          {
+            role: 'user' as const,
+            content:
+              deps.channel === 'voice'
+                ? '(The agent has just joined a voice call and can hear you. Say who you are in ONE short sentence, then ask their name. Nothing else.)'
+                : '(The agent has just opened the page. Introduce yourself and ask your first question.)',
+          },
+        ],
+    tools: coachTools(draft, deps.db),
+  });
+}
+
+/**
+ * The judgement pass.
+ *
+ * The conversation gathers facts. This turns them into one recommendation and
+ * the build spec the Builder works from — a separate call, on the model routed
+ * to `coach.diagnose`, because deciding what to build is a different job from
+ * keeping a conversation moving, and doing it in the middle of a turn makes it
+ * hurried.
+ *
+ * Note what this can and cannot write. Its output schema covers the
+ * recommendation, the build request and the owner's targets. It has no field
+ * for a legal name, an address or a phone number, so the paperwork that a
+ * carrier registration depends on cannot be model-generated here even by
+ * accident. Those come from the conversation or they stay missing.
+ */
+export const CoachJudgement = z.object({
+  /**
+   * What is actually going wrong, named from a fixed vocabulary.
+   *
+   * Produced in the same call as the build request on purpose. Diagnosing in
+   * one place and deciding what to build in another is how a lead capture
+   * problem ends up answered with a follow-up sequence — this way the model
+   * has to write both down together, and code can check the second answers the
+   * first before the owner ever sees a plan.
+   */
+  painPoints: z.array(PainPoint).min(1),
+  recommendation: z.object({
+    /** One sentence, in the owner's terms, naming what changes. */
+    headline: z.string().min(1),
+    /** Why this and not something else, referring to what they actually said. */
+    rationale: z.string().min(1),
+    /** What they should expect to be different, concretely. */
+    expectedOutcome: z.string().min(1),
+  }),
+  requested: Requested,
+  /** Only targets the owner actually stated. Never a number we picked. */
+  targets: z.array(GoalTarget).default([]),
+});
+export type CoachJudgement = z.infer<typeof CoachJudgement>;
+
+const JUDGEMENT_SYSTEM = `You decide what to build for a life insurance agent,
+from the facts a conversation gathered.
+
+${KNOWLEDGE_LIFE}
+
+# What you are producing
+
+A diagnosis, one recommendation, and one build request. The build request is
+the only instruction the Builder gets, so anything you leave out does not get
+built and anything you invent gets built wrongly.
+
+# The diagnosis has to be answerable
+
+Name what is wrong using these, and only these. Each one has exactly one
+answer, and you must request that answer for every problem you name at
+severity 3 or higher. A problem you diagnose and do not build for is worse
+than one you never mentioned.
+
+${(Object.entries(REMEDIES) as [string, { problem: string; answer: string }][])
+  .map(([area, r]) => `- ${area} — ${r.problem}\n    build: ${r.answer}`)
+  .join('\n')}
+
+Do not name a problem they did not describe, and do not pad the list. One or
+two real ones, with their own words as the evidence, is the honest output of a
+good conversation. Severity is theirs, not yours: 4 or 5 is something they
+said was costing them, 1 or 2 is something they mentioned in passing.
+
+# How to decide
+
+Lead with the thing that is actually costing them money, which is almost never
+the thing they mentioned first. Read what they said about follow-up after a
+lead does not pick up — that answer usually contains the whole diagnosis.
+
+One recommendation. Not three options, not a menu. The single change that
+would help this agent most, said in their terms, with the reason drawn from
+something they actually told you.
+
+# Constraints you cannot design around
+
+Sending limits are law, not preference. A sole proprietor may send roughly
+3,000 message segments a day, one per second, 1,000 a day to T-Mobile. A long
+SMS is two segments. Size the sequence so their real lead volume fits inside
+that — a plan that exceeds it is refused at build time, and the owner is left
+with nothing rather than something smaller that works.
+
+Only request channels they said they wanted. If they never mentioned email, do
+not build an email sequence.
+
+Stages must match how they actually work. If they do not book appointments, a
+pipeline with an appointment stage is a stage that stays empty forever.
+
+# Targets
+
+Only record a target the owner stated. If they did not give you a number, the
+targets list is empty. A dashboard built on a number we invented is worse than
+one that says it does not know yet.
+
+Call submit_judgement once.`;
+
+/**
+ * Turns gathered facts into a recommendation and a build request.
+ *
+ * Returns the problems rather than throwing when the model produces something
+ * the schema rejects — bad model output is expected input at this boundary,
+ * and the caller decides whether to retry or fall back.
+ */
+export async function judge(
+  db: OrgDb,
+  draft: DiagnosisDraft,
+): Promise<{ ok: boolean; value?: CoachJudgement; problems?: string[]; runId: string }> {
+  let submitted: CoachJudgement | null = null;
+  let problems: string[] = [];
+
+  const result = await runAgent({
+    db,
+    task: 'coach.diagnose',
+    agent: 'coach.judge',
+    system: JUDGEMENT_SYSTEM,
+    maxTurns: 3,
+    messages: [
+      {
+        role: 'user',
+        content:
+          'Here is everything the conversation established. Decide what to build.\n\n' +
+          '```json\n' +
+          JSON.stringify(draft.get(), null, 2) +
+          '\n```',
+      },
+    ],
+    tools: [
+      {
+        name: 'submit_judgement',
+        description: 'Submit the recommendation and the build request.',
+        input_schema: jsonSchema(CoachJudgement),
+        async run(input) {
+          const parsed = CoachJudgement.safeParse(input);
+          if (!parsed.success) {
+            problems = parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`);
+            return { accepted: false, problems };
+          }
+
+          /**
+           * The check that makes the promise true.
+           *
+           * A diagnosis the build does not answer is the failure this product
+           * exists to avoid — the owner talks about leads going cold and is
+           * handed a pipeline. Refusing here rather than at plan time means the
+           * model fixes it inside this same run, for the cost of one more turn
+           * instead of a whole second judgement.
+           */
+          const missed = unaddressedPains(parsed.data.painPoints, parsed.data.requested);
+          if (missed.length) {
+            problems = missed.map(
+              (m) => `You diagnosed "${m.area}" at severity ${m.severity} but requested nothing that answers it. ${m.answer} is what that problem needs.`,
+            );
+            return { accepted: false, problems };
+          }
+
+          submitted = parsed.data;
+          problems = [];
+          return { accepted: true };
+        },
+      },
+    ],
+  });
+
+  if (!submitted) {
+    return {
+      ok: false,
+      problems: problems.length ? problems : ['The Coach did not submit a judgement'],
+      runId: result.runId,
+    };
+  }
+
+  // Merged rather than returned alone, so the draft stays the single record of
+  // what this conversation produced.
+  const value = submitted as CoachJudgement;
+  draft.merge({
+    painPoints: value.painPoints,
+    recommendation: value.recommendation,
+    requested: value.requested,
+    goals: { targets: value.targets },
+  });
+
+  return { ok: true, value, runId: result.runId };
+}
+
+function jsonSchema(schema: z.ZodTypeAny) {
+  return zodToJsonSchema(schema, { target: 'openApi3' }) as never;
+}
+
+function deepMerge(
+  base: Record<string, unknown>,
+  patch: Record<string, unknown>,
+): Record<string, unknown> {
+  const out = { ...base };
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === undefined) continue;
+    const existing = out[k];
+    out[k] =
+      isPlainObject(existing) && isPlainObject(v)
+        ? deepMerge(existing, v)
+        : v;
+  }
+  return out;
+}
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}

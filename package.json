@@ -1,0 +1,42 @@
+{
+  "name": "monabright",
+  "private": true,
+  "version": "0.1.0",
+  "packageManager": "npm@11.6.2",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc --build",
+    "typecheck": "tsc --build --force",
+    "web": "npm run dev -w @monabright/web",
+    "test": "vitest run",
+    "test:isolation": "supabase test db",
+    "db:reset": "supabase db reset",
+    "db:push": "supabase db push",
+    "web:build": "npm run build -w @monabright/web",
+    "db:link": "supabase link --project-ref pkqmtmtycnoiczphphxp",
+    "lint": "eslint .",
+    "eval": "node evals/run.mjs",
+    "smoke": "node evals/smoke.mjs",
+    "eval:builder": "node evals/builder.mjs",
+    "eval:executor": "tsx evals/executor-live.mts"
+  },
+  "devDependencies": {
+    "@anthropic-ai/sdk": "^0.65.0",
+    "@types/node": "^22.7.0",
+    "@typescript-eslint/parser": "^8.70.0",
+    "eslint": "^9.39.5",
+    "supabase": "^2.2.1",
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0",
+    "zod-to-json-schema": "^3.25.2"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.45.0",
+    "zod": "^3.23.8"
+  },
+  "workspaces": [
+    "packages/*"
+  ]
+}

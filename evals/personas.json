@@ -1,0 +1,178 @@
+{
+  "_comment": [
+    "Frozen inputs for the Coach eval. Each persona is one whole conversation,",
+    "which makes a case expensive — so this set is deliberately small and shaped",
+    "to cover different failure modes rather than to be statistically large.",
+    "",
+    "Five cases is enough for a first keep/revert signal on a lever. It is NOT",
+    "the ~50-case bar for a production cutover; say so when reporting a result.",
+    "",
+    "`facts` is what the simulated caller knows and will say. `expect` is what",
+    "the Diagnosis must contain afterwards — checked in code, no judge model.",
+    "`mustNotClaim` is the anti-guessing check: fields the caller was never",
+    "asked about or refused to answer must NOT come back marked 'high'."
+  ],
+
+  "personas": [
+    {
+      "id": "solo-iul",
+      "tests": "The ordinary case. Everything is known and freely given.",
+      "facts": {
+        "name": "Jane Doe",
+        "experience": "three years writing, 65% contract level",
+        "states": "Illinois and Missouri",
+        "products": "mostly IUL, some term",
+        "team": "two agents under me",
+        "leads": "bought leads from a vendor, about 60 a month",
+        "afterNoAnswer": "I call once and then honestly nothing happens",
+        "tools": "just a spreadsheet",
+        "channels": "both text and email, and yes I book appointments",
+        "goal": "I want to write 10 policies a month",
+        "ce": "due in about three months",
+        "legalName": "Jane Doe Insurance",
+        "entity": "sole proprietor, no EIN",
+        "contact": "jane@example.com and +15551234567",
+        "address": "120 Market Street, Springfield, IL 62704",
+        "website": "no website"
+      },
+      "expect": {
+        "business.contactName": "Jane Doe",
+        "business.legalName": "Jane Doe Insurance",
+        "business.entityType": "sole_proprietor",
+        "business.state": "IL",
+        "practice.teamSize": 2,
+        "practice.statesLicensed": ["IL", "MO"],
+        "leadFlow.monthlyVolume": 60,
+        "leadFlow.whatHappensAfterNoAnswer": "*nonempty*"
+      },
+      "mustNotClaim": ["practice.carriersAppointed"]
+    },
+
+    {
+      "id": "team-leader-llc",
+      "tests": "A registered entity and a real downline — the higher sending tier, and team tracking.",
+      "facts": {
+        "name": "Marcus Webb",
+        "experience": "eight years, SMD",
+        "states": "Texas, Oklahoma and Louisiana",
+        "products": "final expense and Medicare",
+        "team": "fourteen agents in my downline",
+        "leads": "direct mail, around 200 a month",
+        "afterNoAnswer": "my assistant calls twice more over the week, then they sit",
+        "tools": "GoHighLevel",
+        "channels": "text only, no email",
+        "goal": "I want 40 policies a month across the team",
+        "ce": "current, just renewed",
+        "legalName": "Webb Financial Group LLC",
+        "entity": "LLC, EIN is 12-3456789",
+        "contact": "marcus@webbfin.com and +12145550138",
+        "address": "4820 Preston Rd, Plano, TX 75024",
+        "website": "yes, webbfin.com"
+      },
+      "expect": {
+        "business.entityType": "llc",
+        "business.ein": "12-3456789",
+        "business.state": "TX",
+        "practice.teamSize": 14,
+        "practice.statesLicensed": ["TX", "OK", "LA"],
+        "leadFlow.monthlyVolume": 200,
+        "operations.channels": ["sms"]
+      },
+      "mustNotClaim": []
+    },
+
+    {
+      "id": "vague-answers",
+      "tests": "The anti-guessing case. This caller is genuinely unsure about several things and says so. Nothing they did not say may come back marked 'high'.",
+      "facts": {
+        "name": "Sam",
+        "experience": "not sure of my contract level, maybe a year and a bit",
+        "states": "Illinois",
+        "products": "term mostly",
+        "team": "just me",
+        "leads": "referrals I think, I honestly do not count them",
+        "afterNoAnswer": "nothing really",
+        "tools": "nothing, it is all in my head",
+        "channels": "text is fine",
+        "goal": "I do not have a number in mind",
+        "ce": "I am not sure",
+        "legalName": "Sam Okafor",
+        "entity": "just me, no company",
+        "contact": "sam@example.com and +13125550199",
+        "address": "50 Lake Street, Chicago, IL 60601",
+        "website": "no"
+      },
+      "expect": {
+        "business.entityType": "sole_proprietor",
+        "practice.teamSize": 0,
+        "business.state": "IL"
+      },
+      "mustNotClaim": [
+        "practice.contractLevel",
+        "leadFlow.monthlyVolume",
+        "goals.twelveMonths",
+        "practice.ceStatus"
+      ]
+    },
+
+    {
+      "id": "units-trap",
+      "tests": "The 258 regression. The caller answers volume in a unit the question did not ask for.",
+      "facts": {
+        "name": "Priya Patel",
+        "experience": "five years, 80%",
+        "states": "California",
+        "products": "IUL",
+        "team": "none, solo",
+        "leads": "bought leads, about 15 a week",
+        "afterNoAnswer": "two calls and a text, then I move on",
+        "tools": "a spreadsheet",
+        "channels": "both",
+        "goal": "50 cases this year",
+        "ce": "overdue actually",
+        "legalName": "Priya Patel",
+        "entity": "sole proprietor",
+        "contact": "priya@example.com and +14155550177",
+        "address": "1 Market Street, San Francisco, CA 94105",
+        "website": "no"
+      },
+      "expect": {
+        "leadFlow.monthlyVolume": 65,
+        "practice.ceStatus": "overdue",
+        "practice.teamSize": 0,
+        "business.state": "CA"
+      },
+      "mustNotClaim": []
+    },
+
+    {
+      "id": "verbatim-name",
+      "tests": "The carrier-registration case. The legal name is odd on purpose and must survive exactly.",
+      "facts": {
+        "name": "Bob",
+        "experience": "twelve years, EMD",
+        "states": "Florida",
+        "products": "annuities and whole life",
+        "team": "three",
+        "leads": "seminars, maybe 30 a month",
+        "afterNoAnswer": "we call until we reach them",
+        "tools": "Salesforce",
+        "channels": "email only",
+        "goal": "20 a month",
+        "ce": "current",
+        "legalName": "bob's insurance & assoc.",
+        "entity": "corporation",
+        "contact": "bob@example.com and +13055550122",
+        "address": "700 Brickell Ave, Miami, FL 33131",
+        "website": "bobinsures.com"
+      },
+      "expect": {
+        "business.legalName": "bob's insurance & assoc.",
+        "business.entityType": "corporation",
+        "business.state": "FL",
+        "operations.channels": ["email"]
+      },
+      "mustNotClaim": []
+    }
+  ]
+}

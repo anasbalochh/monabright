@@ -1,0 +1,31 @@
+{
+  "label": "baseline",
+  "when": "2026-09-11T09:59:53.328Z",
+  "results": [
+    {
+      "persona": "solo-iul",
+      "error": "Error: Could not resolve authentication method. Expected either apiKey or authToken to be set. Or for one of the \"X-Api-Key\" or \"Authorization\" headers to be explicitly omitted",
+      "checks": []
+    },
+    {
+      "persona": "team-leader-llc",
+      "error": "Error: Could not resolve authentication method. Expected either apiKey or authToken to be set. Or for one of the \"X-Api-Key\" or \"Authorization\" headers to be explicitly omitted",
+      "checks": []
+    },
+    {
+      "persona": "vague-answers",
+      "error": "Error: Could not resolve authentication method. Expected either apiKey or authToken to be set. Or for one of the \"X-Api-Key\" or \"Authorization\" headers to be explicitly omitted",
+      "checks": []
+    },
+    {
+      "persona": "units-trap",
+      "error": "Error: Could not resolve authentication method. Expected either apiKey or authToken to be set. Or for one of the \"X-Api-Key\" or \"Authorization\" headers to be explicitly omitted",
+      "checks": []
+    },
+    {
+      "persona": "verbatim-name",
+      "error": "Error: Could not resolve authentication method. Expected either apiKey or authToken to be set. Or for one of the \"X-Api-Key\" or \"Authorization\" headers to be explicitly omitted",
+      "checks": []
+    }
+  ]
+}

@@ -1,0 +1,74 @@
+{
+  "label": "baseline",
+  "when": "2026-09-23T06:06:53.803Z",
+  "results": [
+    {
+      "persona": "solo-iul",
+      "turns": 28,
+      "complete": true,
+      "sessionId": "191f316b-2b69-4236-8918-7d132d5c6e8f",
+      "checks": [
+        {
+          "field": "business.contactName",
+          "want": "Jane Doe",
+          "got": "Jane Doe",
+          "pass": true
+        },
+        {
+          "field": "business.legalName",
+          "want": "Jane Doe Insurance",
+          "got": "Jane Doe Insurance",
+          "pass": true
+        },
+        {
+          "field": "business.entityType",
+          "want": "sole_proprietor",
+          "got": "sole_proprietor",
+          "pass": true
+        },
+        {
+          "field": "business.state",
+          "want": "IL",
+          "got": "IL",
+          "pass": true
+        },
+        {
+          "field": "practice.teamSize",
+          "want": 2,
+          "got": 2,
+          "pass": true
+        },
+        {
+          "field": "practice.statesLicensed",
+          "want": [
+            "IL",
+            "MO"
+          ],
+          "got": [
+            "IL",
+            "MO"
+          ],
+          "pass": true
+        },
+        {
+          "field": "leadFlow.monthlyVolume",
+          "want": 60,
+          "got": 60,
+          "pass": true
+        },
+        {
+          "field": "leadFlow.whatHappensAfterNoAnswer",
+          "want": "*nonempty*",
+          "got": "lead sits in spreadsheet with no follow-up attempt; abandonment after first failed call",
+          "pass": true
+        },
+        {
+          "field": "practice.carriersAppointed (not claimed)",
+          "want": "assumed | missing",
+          "got": "assumed",
+          "pass": true
+        }
+      ]
+    }
+  ]
+}

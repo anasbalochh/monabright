@@ -1,0 +1,349 @@
+import Anthropic from '@anthropic-ai/sdk';
+import type { OrgDb } from '@monabright/db';
+import { costUsd, modelFor, type Task } from './models.js';
+
+/**
+ * The agent run loop.
+ *
+ * Every model call in this product goes through here, and every call becomes
+ * a durable agent_runs row: messages, tool calls, tokens, cost, latency.
+ * Nothing calls the Anthropic API outside this module.
+ *
+ * That one constraint buys replay when a build goes wrong, a support view of
+ * exactly what the Coach was told, per-tenant cost attribution, and an eval
+ * corpus that accumulates from real usage.
+ */
+
+// Constructed on first call, not on import. Importing this module must stay
+// free of side effects and free of env requirements — the web layer imports
+// the Coach's types and draft state on every request, including in modes that
+// never reach the model. A missing key should fail where the call is made,
+// with a clear message, not at process start.
+let client: Anthropic | null = null;
+function anthropic(): Anthropic {
+  if (!client) {
+    // An organization-scoped key does not say which workspace to bill, so the
+    // API asks for it as a header. A workspace-scoped key already carries it
+    // and needs nothing. Supporting both means a key that works in the console
+    // works here, rather than failing on the first call with a 400.
+    const workspace = process.env.ANTHROPIC_WORKSPACE_ID;
+    client = new Anthropic({
+      apiKey: requireEnv('ANTHROPIC_API_KEY'),
+      ...(workspace ? { defaultHeaders: { 'anthropic-workspace-id': workspace } } : {}),
+    });
+  }
+  return client;
+}
+
+function requireEnv(name: string): string {
+  const v = process.env[name];
+  if (!v) throw new Error(`Missing required env var: ${name}`);
+  return v;
+}
+
+export interface Tool {
+  name: string;
+  description: string;
+  /** JSON Schema. Generate from Zod at the call site. */
+  input_schema: Anthropic.Tool.InputSchema;
+  run(input: unknown): Promise<unknown>;
+}
+
+export interface RunOptions {
+  db: OrgDb;
+  task: Task;
+  agent: string;
+  channel?: 'text' | 'voice';
+  /** Large and stable. Cached — see the note on cache stability below. */
+  system: string;
+  messages: Anthropic.MessageParam[];
+  tools?: Tool[];
+  maxTurns?: number;
+  maxTokens?: number;
+}
+
+/**
+ * Refused because the workspace has spent its daily allowance.
+ *
+ * A distinct type so callers can tell "we ran out of budget" from "the model
+ * failed" — one is a business decision to surface to the owner, the other is
+ * an incident.
+ */
+export class SpendCapReached extends Error {
+  readonly code = 'spend_cap_reached';
+}
+
+export interface RunResult {
+  runId: string;
+  text: string;
+  messages: Anthropic.MessageParam[];
+  costUsd: number;
+}
+
+/**
+ * Puts the cache breakpoint at the end of the conversation.
+ *
+ * The system block already carries a marker, but it is ~1K tokens. The
+ * conversation is what grows, and on a 16-question interview it is what the
+ * bill is made of: measured at 275K uncached input tokens across two test
+ * conversations, $1.38 of a $2.86 total.
+ *
+ * Marking the LAST block means everything before it - system, tools, and every
+ * prior turn - is a cache read at 0.1x on the next request. The marker moves
+ * forward each turn, so each turn caches one turn more than the last.
+ *
+ * Returns a shallow copy: mutating the caller's array would leave stale
+ * markers on earlier turns, and only the last one should carry it.
+ */
+function cacheTail(messages: Anthropic.MessageParam[]): Anthropic.MessageParam[] {
+  const last = messages[messages.length - 1];
+  if (!last) return messages;
+
+  const mark = { type: 'ephemeral' as const };
+  const content =
+    typeof last.content === 'string'
+      ? [{ type: 'text' as const, text: last.content, cache_control: mark }]
+      : last.content.map((block, i) =>
+          i === last.content.length - 1 ? { ...block, cache_control: mark } : block,
+        );
+
+  return [...messages.slice(0, -1), { ...last, content } as Anthropic.MessageParam];
+}
+
+export async function runAgent(opts: RunOptions): Promise<RunResult> {
+  const model = modelFor(opts.task);
+  const started = Date.now();
+  const messages = [...opts.messages];
+  const tools = opts.tools ?? [];
+  const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+
+  /*
+   * The caps, checked BEFORE spending rather than read off a dashboard after.
+   *
+   * There are two, and for a long time there was only the per-org one — which
+   * sounded right and protected nothing. Every Coach session mints a throwaway
+   * org_id, so a per-org total is really a per-conversation total: it starts at
+   * zero every time somebody says hello. Measured against the real table: 35
+   * orgs, 209 calls, and the most any single org ever reached was $1.63 against
+   * a $2 cap. It had never once fired.
+   *
+   * DAILY_USD_CAP is the one that actually guards the credit balance, because
+   * it spans every org. ORG_DAILY_USD_CAP stays, and becomes meaningful once
+   * orgs are real accounts rather than one per conversation — a tenant should
+   * not be able to spend the whole deployment's budget.
+   *
+   * Unset means no cap, which is right on a dev machine and wrong in
+   * production.
+   */
+  const midnightUtc = () => {
+    const since = new Date();
+    since.setUTCHours(0, 0, 0, 0);
+    return since.toISOString();
+  };
+
+  /**
+   * How much this single run is allowed to spend.
+   *
+   * The caps above used to be checked once, here, and then the loop below ran
+   * up to twelve API calls without looking again. That made them advisory: a
+   * run starting at $9.99 of a $10 cap was waved through and could spend
+   * whatever it liked, because nothing asked a second time.
+   *
+   * So the check produces a number rather than just a verdict — what is left
+   * of the day's budget — and the loop stops when the run itself has spent it.
+   * Computed once, from the queries already being made, so it costs nothing
+   * extra per turn.
+   */
+  let headroomUsd = Infinity;
+
+  const deploymentCap = Number(process.env.DAILY_USD_CAP ?? '0');
+  if (deploymentCap > 0) {
+    const spent = Number(
+      await opts.db.rpcAcrossOrgs<number>('spend_since_all', { p_since: midnightUtc() }),
+    );
+    if (spent >= deploymentCap) {
+      throw new SpendCapReached(
+        `Daily spend cap reached: $${spent.toFixed(2)} of $${deploymentCap.toFixed(2)} across all ` +
+          `conversations today. Raise DAILY_USD_CAP or wait for the day to roll over.`,
+      );
+    }
+    headroomUsd = Math.min(headroomUsd, deploymentCap - spent);
+  }
+
+  const orgCap = Number(process.env.ORG_DAILY_USD_CAP ?? '0');
+  if (orgCap > 0) {
+    const spent = Number(
+      await opts.db.rpcForOrg<number>('agent_spend_since', { p_since: midnightUtc() }),
+    );
+    if (spent >= orgCap) {
+      throw new SpendCapReached(
+        `Daily model spend cap reached for this workspace: ${spent.toFixed(2)} of ${orgCap.toFixed(2)}. ` +
+          `Raise ORG_DAILY_USD_CAP or wait for the day to roll over.`,
+      );
+    }
+    headroomUsd = Math.min(headroomUsd, orgCap - spent);
+  }
+
+  /**
+   * And a ceiling on any single run, whatever the day's budget looks like.
+   *
+   * The daily caps stop a bad month. This stops a bad minute — one runaway
+   * tool loop on the most expensive model, on a day that had plenty of budget
+   * left, which is exactly the shape of the mistake nobody sees coming.
+   *
+   * Defaulted rather than left unset. A dev machine with no cap is how the
+   * first surprise bill happens, and $1 is several times what any honest run
+   * here costs: a whole Coach interview is about $0.29 across sixteen calls.
+   */
+  const runCap = Number(process.env.RUN_USD_CAP ?? '1');
+  if (runCap > 0) headroomUsd = Math.min(headroomUsd, runCap);
+
+  const { id: runId } = await opts.db.insert('agent_runs', {
+    agent: opts.agent,
+    channel: opts.channel ?? 'text',
+    model,
+    messages: [],
+    status: 'running',
+  });
+
+  try {
+    for (let turn = 0; turn < (opts.maxTurns ?? 12); turn++) {
+      const res = await anthropic().messages.create({
+        model,
+        max_tokens: opts.maxTokens ?? 4096,
+
+        // cache_control on the system block is what keeps the life insurance
+        // knowledge layer from being re-billed on every turn. It only works
+        // while the text is byte-identical, so the knowledge layer is treated
+        // as a stable artifact — no interpolation, no trailing whitespace
+        // drift, no reordered tool definitions.
+        system: [{ type: 'text', text: opts.system, cache_control: { type: 'ephemeral' } }],
+        tools: tools.map((t) => ({
+          name: t.name,
+          description: t.description,
+          input_schema: t.input_schema,
+        })),
+        // The breakpoint that actually matters, moved to the end of the
+        // conversation on every turn. See cacheTail().
+        messages: cacheTail(messages),
+      });
+
+      usage.input += res.usage.input_tokens;
+      usage.output += res.usage.output_tokens;
+      usage.cacheRead += res.usage.cache_read_input_tokens ?? 0;
+      // Billed at 1.25x input for the 5-minute TTL. Leaving this out made
+      // every cost figure this project produced an undercount.
+      usage.cacheWrite += res.usage.cache_creation_input_tokens ?? 0;
+
+      messages.push({ role: 'assistant', content: res.content });
+
+      /**
+       * Has this run spent what it was allowed?
+       *
+       * Checked after every call rather than only at the start, because the
+       * start is the one moment the answer is guaranteed to be yes. Breaking
+       * out here rather than throwing is the same judgement the turn limit
+       * makes below: the money is already spent, so throwing away the answer
+       * loses the money AND the answer.
+       */
+      if (costUsd(model, usage) >= headroomUsd) {
+        const cost = costUsd(model, usage);
+        const text = res.content
+          .filter((b): b is Anthropic.TextBlock => b.type === 'text')
+          .map((b) => b.text)
+          .join('');
+        await finish(opts.db, runId, messages, usage, cost, started, 'ok');
+        return {
+          runId,
+          text: text.trim() || 'Sorry — I need to stop there. Could you say that again?',
+          messages,
+          costUsd: cost,
+        };
+      }
+
+      const calls = res.content.filter((b): b is Anthropic.ToolUseBlock => b.type === 'tool_use');
+      if (calls.length === 0) {
+        const text = res.content
+          .filter((b): b is Anthropic.TextBlock => b.type === 'text')
+          .map((b) => b.text)
+          .join('');
+        const cost = costUsd(model, usage);
+        await finish(opts.db, runId, messages, usage, cost, started, 'ok');
+        return { runId, text, messages, costUsd: cost };
+      }
+
+      const results: Anthropic.ToolResultBlockParam[] = [];
+      for (const call of calls) {
+        const tool = tools.find((t) => t.name === call.name);
+        if (!tool) {
+          results.push({ type: 'tool_result', tool_use_id: call.id, content: `Unknown tool: ${call.name}`, is_error: true });
+          continue;
+        }
+        try {
+          const out = await tool.run(call.input);
+          results.push({ type: 'tool_result', tool_use_id: call.id, content: JSON.stringify(out ?? { ok: true }) });
+        } catch (err) {
+          // Tool errors are returned to the model, not thrown. A validation
+          // failure is normal input here — the model corrects and retries.
+          results.push({
+            type: 'tool_result',
+            tool_use_id: call.id,
+            content: err instanceof Error ? err.message : String(err),
+            is_error: true,
+          });
+        }
+      }
+      messages.push({ role: 'user', content: results });
+    }
+
+    // The loop ran out of turns. Everything up to here is already paid for —
+    // throwing it away costs the money AND loses the answer. Measured: two of
+    // these burned $0.72, 28% of an eval run, for nothing.
+    //
+    // So return the last thing the agent actually said. A turn that ran long
+    // is a worse answer; a turn that threw is no answer and a wasted bill.
+    const salvaged = [...messages]
+      .reverse()
+      .flatMap((m) => (Array.isArray(m.content) ? m.content : []))
+      .filter((b): b is Anthropic.TextBlock => b.type === 'text')
+      .map((b) => b.text)
+      .find((t) => t.trim().length > 0);
+
+    const cost = costUsd(model, usage);
+    await finish(opts.db, runId, messages, usage, cost, started, 'ok');
+    return {
+      runId,
+      text:
+        salvaged ??
+        'Sorry — I lost my thread there. Could you say that again?',
+      messages,
+      costUsd: cost,
+    };
+  } catch (err) {
+    await finish(opts.db, runId, messages, usage, costUsd(model, usage), started, 'error', err);
+    throw err;
+  }
+}
+
+async function finish(
+  db: OrgDb,
+  runId: string,
+  messages: Anthropic.MessageParam[],
+  usage: { input: number; output: number; cacheRead: number; cacheWrite: number },
+  cost: number,
+  started: number,
+  status: 'ok' | 'error',
+  err?: unknown,
+): Promise<void> {
+  await db.update('agent_runs', runId, {
+    messages,
+    input_tokens: usage.input,
+    output_tokens: usage.output,
+    cached_tokens: usage.cacheRead,
+    cache_write_tokens: usage.cacheWrite,
+    cost_usd: cost,
+    latency_ms: Date.now() - started,
+    status,
+    error: err ? (err instanceof Error ? err.message : String(err)).slice(0, 2000) : null,
+  });
+}

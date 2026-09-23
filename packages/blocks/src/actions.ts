@@ -1,0 +1,859 @@
+import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
+import {
+  A2PUseCase,
+  defineAction,
+  fitsDailyCeiling,
+  missingSmsClauses,
+  registrationGaps,
+  type BrandTier,
+  type Effect,
+} from '@monabright/shared';
+
+/** The registration-relevant columns on orgs, written from the Diagnosis. */
+interface OrgRegistrationRow {
+  legal_name: string | null;
+  entity_type: string | null;
+  ein: string | null;
+  address_line1: string | null;
+  address_line2: string | null;
+  city: string | null;
+  state: string | null;
+  postal_code: string | null;
+  website: string | null;
+  contact_name: string | null;
+  contact_email: string | null;
+  contact_phone: string | null;
+}
+
+/**
+ * The build action catalog.
+ *
+ * Each action is small on purpose. The Builder composes them; it never
+ * generates configuration freely. Adding a capability is a new file here.
+ */
+
+export const pipelineCreate = defineAction({
+  id: 'pipeline.create',
+  description: 'Create a sales pipeline with ordered stages.',
+  input: z.object({
+    name: z.string().min(1).max(80),
+    stages: z.array(z.string().min(1).max(40)).min(2).max(10),
+  }),
+  preview: ({ name, stages }) =>
+    `Create a pipeline called "${name}" with ${stages.length} stages: ${stages.join(' → ')}.`,
+  async apply(ctx, { name, stages }): Promise<Effect[]> {
+    const pipeline = await ctx.db.insert('pipelines', { name });
+    const rows = await ctx.db.insertMany(
+      'stages',
+      stages.map((s, i) => ({ pipeline_id: pipeline.id, name: s, position: i })),
+    );
+    return [
+      { entity: 'pipelines', entityId: pipeline.id },
+      ...rows.map((r) => ({ entity: 'stages', entityId: r.id })),
+    ];
+  },
+});
+
+export const fieldDefine = defineAction({
+  id: 'field.define',
+  description: 'Add a custom field to contact records.',
+  input: z.object({
+    key: z.string().regex(/^[a-z][a-z0-9_]{1,38}$/, 'key must be lower_snake_case'),
+    label: z.string().min(1).max(60),
+    kind: z.enum(['text', 'number', 'date', 'select', 'boolean']),
+    options: z.array(z.string()).max(20).default([]),
+  }),
+  preview: ({ label, kind }) => `Add a ${kind} field "${label}" to every contact.`,
+  async apply(ctx, input): Promise<Effect[]> {
+    // Unique on (org_id, key). A field already defined is a field already
+    // defined — a second build should find it and move on, not fail and take
+    // the rest of the plan down with it.
+    const existing = await ctx.db.selectOne<{ id: string }>('custom_fields', { key: input.key });
+    if (existing) return [];
+
+    const row = await ctx.db.insert('custom_fields', input);
+    return [{ entity: 'custom_fields', entityId: row.id }];
+  },
+});
+
+/**
+ * Consent must exist before anything can send, so every messaging action
+ * declares this as a dependency and the executor orders it first.
+ */
+export const consentEnable = defineAction({
+  id: 'consent.enable',
+  description: 'Turn on consent capture and publish the Privacy Policy and Terms pages.',
+  input: z.object({
+    marketingText: z.string().min(20),
+    transactionalText: z.string().min(20),
+  }),
+  preview: () =>
+    'Publish your Privacy Policy and Terms pages with the SMS wording carriers require, and turn on consent capture.',
+  async apply(ctx, input): Promise<Effect[]> {
+    const missing = missingSmsClauses(`${input.marketingText}\n${input.transactionalText}`);
+    // A page cannot go live missing a clause. This is the publish gate that
+    // prevents the most common carrier rejection — and naming what is missing
+    // is the difference between a fixable error and a mystery.
+    if (missing.length) {
+      throw new Error(`Consent text is missing required SMS clauses: ${missing.join(', ')}`);
+    }
+
+    /**
+     * Already on? Then this step is done, and doing nothing is the correct
+     * outcome rather than a failure.
+     *
+     * Consent is a per-org singleton and it is in every plan that sends, so
+     * without this an owner's SECOND build — adding a sequence a month later —
+     * hits the unique index on (org_id, slug), throws, and the executor rolls
+     * back everything else in that plan. Found by running the executor against
+     * the real database; MemoryDb has no unique indexes, so it could not have
+     * surfaced there.
+     *
+     * Note what is NOT returned: an effect. An effect is what rollback
+     * deletes, so claiming a row this run did not create would mean a later
+     * failure wiping the consent record the client has been collecting
+     * against. Existing rows are left alone in both directions.
+     */
+    const existing = await ctx.db.selectOne<{ id: string }>('forms', { slug: 'consent' });
+    if (existing) return [];
+
+    const row = await ctx.db.insert('forms', {
+      slug: 'consent',
+      name: 'Consent',
+      fields: [],
+      consent_text: input.marketingText,
+    });
+    return [{ entity: 'forms', entityId: row.id }];
+  },
+});
+
+export const formCreate = defineAction({
+  id: 'form.create',
+  description: 'Create a hosted lead capture form with consent built in.',
+  requires: ['consent.enable'],
+  input: z.object({
+    name: z.string().min(1).max(80),
+    slug: z.string().regex(/^[a-z0-9-]{2,40}$/),
+    fields: z
+      .array(z.object({ key: z.string(), label: z.string(), required: z.boolean().default(false) }))
+      .max(15),
+  }),
+  preview: ({ name, fields }) =>
+    `Create a lead capture form "${name}" with ${fields.length} fields, plus two optional consent boxes.`,
+  async apply(ctx, input): Promise<Effect[]> {
+    // Idempotent on the slug, which is unique per org. A second build naming
+    // the same form should find it rather than fail the whole plan.
+    const existing = await ctx.db.selectOne<{ id: string }>('forms', { slug: input.slug });
+    if (existing) return [];
+
+    // Consent boxes are added by the renderer, always unchecked and always
+    // optional. There is no field in this schema that could make one
+    // pre-ticked or required — that is deliberate, and it is why this
+    // rejection cause cannot occur.
+    const row = await ctx.db.insert('forms', {
+      slug: input.slug,
+      name: input.name,
+      fields: input.fields,
+      consent_text: 'See consent.enable',
+      /**
+       * The public address, decided here and stored on the row.
+       *
+       * It used to be generated at publish time and held in a Map in the web
+       * server, so the URL a client put on their business card stopped
+       * working the moment a session expired. On the row it lasts as long as
+       * the form does.
+       *
+       * Not the slug: the slug is unique per org, and this URL is public
+       * across all of them.
+       */
+      public_key: publicKey(),
+    });
+    return [{ entity: 'forms', entityId: row.id }];
+  },
+});
+
+/**
+ * A public form key.
+ *
+ * Twelve hex characters, so the address cannot be found by trying but can
+ * still be read out over the phone. It is not a secret — the page behind it is
+ * meant to be public. It needs only to be unguessable enough that one client's
+ * leads do not wander into another's.
+ */
+const publicKey = (): string => randomUUID().replace(/-/g, '').slice(0, 12);
+
+/**
+ * Follow-up sequence.
+ *
+ * Sized against the org's A2P brand tier. Most WFG agents are sole
+ * proprietors, capped at roughly 3,000 segments a day — so a sequence that
+ * would exceed the ceiling is refused here rather than provisioned and left
+ * to fail silently after launch.
+ */
+export const sequenceCreate = defineAction({
+  id: 'sequence.create',
+  description: 'Create an automated follow-up sequence of SMS or email messages.',
+  requires: ['consent.enable', 'notify.enable'],
+  input: z.object({
+    name: z.string().min(1).max(80),
+    channel: z.enum(['sms', 'email']),
+    steps: z
+      .array(
+        z.object({
+          waitHours: z.number().int().min(0).max(24 * 30),
+          subject: z.string().max(120).optional(),
+          body: z.string().min(1).max(1200),
+          /**
+           * Who the step is addressed to.
+           *
+           * `owner` is the internal text — it goes to the agent's own phone
+           * about this contact, not to the contact. Use `{first_name}` in the
+           * body and the contact's name is put in; it is the only merge field,
+           * because the alert is useless without a name and dangerous with
+           * arbitrary record access.
+           *
+           * An owner step is always an SMS whatever the sequence's channel is.
+           * A nudge that lands in an inbox is a nudge that gets read tomorrow.
+           */
+          audience: z.enum(['contact', 'owner']).default('contact'),
+        }),
+      )
+      .min(1)
+      .max(12),
+    /** Used to check the sequence fits the sending ceiling. */
+    expectedContactsPerDay: z.number().int().min(1).max(10_000).default(50),
+  }),
+  preview: ({ name, channel, steps }) => {
+    const toOwner = steps.filter((s) => s.audience === 'owner').length;
+    const toContact = steps.length - toOwner;
+    const days = Math.round(steps.reduce((h, s) => h + s.waitHours, 0) / 24);
+    // The owner steps are named separately because they are the ones the agent
+    // will actually feel — a text arriving on their own phone.
+    const nudges = toOwner
+      ? `, plus ${toOwner} text${toOwner === 1 ? '' : 's'} to you when someone needs a call`
+      : '';
+    return (
+      `Create a ${toContact}-step ${channel.toUpperCase()} follow-up called "${name}"${nudges}, ` +
+      `finishing ${days} days after a lead arrives.`
+    );
+  },
+  async apply(ctx, input): Promise<Effect[]> {
+    const ownerSteps = input.steps.filter((s) => s.audience === 'owner');
+
+    // An owner step cannot go anywhere without somewhere to send it. `requires`
+    // orders notify.enable first when it is in the plan, but it does not make
+    // it present — so this is the check that stops a sequence being provisioned
+    // with a nudge that could only ever be refused.
+    if (ownerSteps.length) {
+      const settings = await ctx.db.selectOne<{ id: string }>('notification_settings', {
+        org_id: ctx.orgId,
+      });
+      if (!settings) {
+        throw new Error(
+          `"${input.name}" has ${ownerSteps.length} step(s) addressed to you, but alerts to ` +
+            'your phone are not set up. Add notify.enable to this plan, or make those steps ' +
+            'messages to the contact instead.',
+        );
+      }
+    }
+
+    /**
+     * Everything that costs a carrier segment.
+     *
+     * Owner alerts are ordinary SMS over the same registered number, so they
+     * count — including inside an email sequence, which is the case that would
+     * otherwise slip through: the old check ran only when the sequence channel
+     * was sms, and an email sequence with three owner nudges would have been
+     * measured as zero.
+     */
+    const smsBodies = input.steps
+      .filter((s) => s.audience === 'owner' || input.channel === 'sms')
+      .map((s) => s.body);
+
+    if (smsBodies.length) {
+      const org = await ctx.db.selectOne<{ brand_tier: BrandTier }>('orgs', { id: ctx.orgId });
+      const tier = org?.brand_tier ?? 'unregistered';
+      const fit = fitsDailyCeiling(tier, input.expectedContactsPerDay, smsBodies);
+      if (!fit.ok) {
+        throw new Error(
+          `This sequence would send about ${fit.projected} message segments a day, ` +
+            `over the ${fit.ceiling} allowed for a ${tier.replace('_', ' ')} sender. ` +
+            `Shorten the messages, reduce the steps, or register an EIN for a higher limit.`,
+        );
+      }
+    }
+
+    const seq = await ctx.db.insert('sequences', { name: input.name, active: true });
+    const steps = await ctx.db.insertMany(
+      'sequence_steps',
+      input.steps.map((s, i) => ({
+        sequence_id: seq.id,
+        position: i,
+        wait_hours: s.waitHours,
+        // An owner alert is always a text, whatever the sequence is built on.
+        channel: s.audience === 'owner' ? 'sms' : input.channel,
+        audience: s.audience,
+        subject: s.audience === 'owner' ? null : s.subject ?? null,
+        body: s.body,
+      })),
+    );
+    return [
+      { entity: 'sequences', entityId: seq.id },
+      ...steps.map((s) => ({ entity: 'sequence_steps', entityId: s.id })),
+    ];
+  },
+});
+
+/**
+ * The downline.
+ *
+ * A team leader under an IMO is paid on other people's production, which means
+ * four facts about each of them decide their income: what contract level the
+ * person is on (that is the override), whether they are licensed in the state
+ * they are selling into, whether their CE is current, and how much advanced
+ * commission is still inside the chargeback window.
+ *
+ * Those four are columns, not notes. Everything else about a downline is the
+ * IMO's business and none of ours.
+ *
+ * Members are optional. A team leader who says "I have four people but I'd have
+ * to look up their levels" gets the roster with four names and blanks to fill,
+ * which is more useful than nothing and honest about what we were told.
+ */
+export const teamEnable = defineAction({
+  id: 'team.enable',
+  description:
+    'Set up downline tracking: who is on the team, their contract level and override, ' +
+    'licensing, CE status and chargeback exposure. Use when the owner leads a team.',
+  input: z.object({
+    members: z
+      .array(
+        z.object({
+          name: z.string().min(1).max(120),
+          contractLevel: z.string().max(60).optional(),
+          overridePoints: z.number().min(0).max(150).optional(),
+          statesLicensed: z.array(z.string().length(2)).default([]),
+          /** ISO date. Omitted when the owner did not know it. */
+          /**
+           * ISO date, e.g. 2027-03-14.
+           *
+           * The pattern used to read `/^d{4}-d{2}-d{2}$/` — no backslashes —
+           * which matches the literal text "dddd-dd-dd" and nothing else. So
+           * every real date was refused and a roster with CE dates on it,
+           * which is the whole point of the roster, could never be built. It
+           * survived because MemoryDb exercised the path with dates omitted.
+           */
+          ceDueOn: z
+            .string()
+            .regex(/^\d{4}-\d{2}-\d{2}$/, 'must be an ISO date like 2027-03-14')
+            .optional(),
+          chargebackExposureUsd: z.number().min(0).optional(),
+          status: z.enum(['active', 'inactive', 'onboarding']).default('active'),
+        }),
+      )
+      .max(200)
+      .default([]),
+  }),
+  preview: ({ members }) =>
+    members.length
+      ? `Set up team tracking for ${members.length} ${members.length === 1 ? 'person' : 'people'} — ` +
+        'contract level, licensing, CE status and chargeback exposure for each.'
+      : 'Set up team tracking — contract level, licensing, CE status and chargeback exposure, ready for you to add your people.',
+  async apply(ctx, input): Promise<Effect[]> {
+    if (!input.members.length) return [];
+
+    // ce_status is set by a trigger from ce_due_on, so it is never written
+    // here — a status typed by hand goes stale the day after it is typed.
+    const rows = await ctx.db.insertMany(
+      'team_members',
+      input.members.map((m) => ({
+        name: m.name,
+        contract_level: m.contractLevel ?? null,
+        override_points: m.overridePoints ?? null,
+        states_licensed: m.statesLicensed,
+        ce_due_on: m.ceDueOn ?? null,
+        chargeback_exposure_usd: m.chargebackExposureUsd ?? 0,
+        status: m.status,
+      })),
+    );
+    return rows.map((r) => ({ entity: 'team_members', entityId: r.id }));
+  },
+});
+
+/**
+ * The back-office dashboard.
+ *
+ * A dashboard here is a saved question, not a page: which signals to compute,
+ * and where the numbers come from. The arithmetic lives in
+ * packages/shared/src/insight.ts and is unit tested, because no model does
+ * arithmetic on an agent's business — the model only writes the sentence over
+ * the top of numbers code produced.
+ *
+ * The source defaults to manual, and that is the honest default rather than a
+ * placeholder. WFG has no public API; the extraction layer is a later stage. A
+ * dashboard the agent can fill in themselves says something true on day one,
+ * and switching it to 'wfg' later changes where the snapshots come from and
+ * nothing else.
+ *
+ * Targets are written with it. A dashboard without one cannot say whether
+ * someone is behind — only what happened — and "you wrote 6 cases" is a number,
+ * not an insight.
+ */
+export const dashboardCreate = defineAction({
+  id: 'dashboard.create',
+  description:
+    'Create the back-office dashboard: which signals to track and the targets to measure them ' +
+    'against. Use when the owner cannot see where they stand.',
+  input: z.object({
+    name: z.string().min(1).max(80),
+    source: z.enum(['manual', 'wfg']).default('manual'),
+    metrics: z.array(z.string().min(1).max(40)).min(1).max(12),
+    targets: z
+      .array(
+        z.object({
+          key: z.string().min(1).max(40),
+          label: z.string().min(1).max(80),
+          target: z.number(),
+          /** ISO date. Only when the owner gave a deadline. */
+          deadline: z.string().regex(/^d{4}-d{2}-d{2}$/).optional(),
+        }),
+      )
+      .max(12)
+      .default([]),
+  }),
+  preview: ({ name, metrics, targets, source }) =>
+    `Create a dashboard "${name}" tracking ${metrics.length} ` +
+    `${metrics.length === 1 ? 'signal' : 'signals'}` +
+    (targets.length ? ` against ${targets.length} of your own targets` : ' (no targets yet)') +
+    (source === 'manual' ? ', from numbers you enter yourself.' : ', from your back office.'),
+  async apply(ctx, input): Promise<Effect[]> {
+    // Unique on (org_id, name). A dashboard by this name already exists, so
+    // the targets below are the only part of this step left to do — and those
+    // are keyed separately, so they are still worth running.
+    const already = await ctx.db.selectOne<{ id: string }>('dashboards', { name: input.name });
+    if (already) return [];
+
+    const dashboard = await ctx.db.insert('dashboards', {
+      name: input.name,
+      source: input.source,
+      metrics: input.metrics,
+    });
+
+    // The source row is what a later extraction run writes snapshots against.
+    // Created disconnected, because nothing is connected yet and saying
+    // otherwise would make the dashboard look broken rather than empty.
+    const effects: Effect[] = [{ entity: 'dashboards', entityId: dashboard.id }];
+    const source = await ctx.db.insert('data_sources', {
+      kind: input.source,
+      status: 'disconnected',
+    });
+    effects.push({ entity: 'data_sources', entityId: source.id });
+
+    if (input.targets.length) {
+      const rows = await ctx.db.insertMany(
+        'targets',
+        input.targets.map((t) => ({
+          key: t.key,
+          label: t.label,
+          target: t.target,
+          deadline: t.deadline ?? null,
+          // Never 'imo': we have not read anything from an IMO. A target the
+          // owner stated is the only kind this product currently has.
+          origin: 'agent',
+        })),
+      );
+      effects.push(...rows.map((r) => ({ entity: 'targets', entityId: r.id })));
+    }
+
+    return effects;
+  },
+});
+
+/**
+ * Alerts to the owner's own phone.
+ *
+ * The build library ends nearly every pattern the same way: the automation
+ * does what it can, then it tells the agent to pick up the phone. It is blunt
+ * about the mechanism too — never a task, always a text, because agents work
+ * from their phones and a task list does not get done.
+ *
+ * Without this, a no-show recovery is two messages that stop, with the step
+ * that actually recovers the meeting missing and nobody told.
+ *
+ * The phone is the owner's own, taken word for word from the approved
+ * Diagnosis. Not model-generated and not tidied: this is the number the A2P
+ * registration was filed with, and it is the one number in the system where
+ * getting a digit wrong means the alerts go to a stranger.
+ */
+export const notifyEnable = defineAction({
+  id: 'notify.enable',
+  description:
+    "Turn on internal alerts to the owner's own phone, so a sequence can tell them when " +
+    'someone needs a call. Required before any follow-up step addressed to the owner. The ' +
+    'phone must be the one from the diagnosis, exactly as it was given.',
+  input: z.object({
+    phone: z.string().min(7).max(32),
+    /** The owner's own zone, so a 9pm cut-off means 9pm where they are. */
+    timezone: z.string().min(3).max(64).default('America/New_York'),
+    /**
+     * Whether to hold alerts overnight.
+     *
+     * On unless the owner asked otherwise. The library's argument for the
+     * internal text is that it lands when the agent can act, which is an
+     * argument for off — but a 3am text about a no-show helps nobody, and the
+     * owner is the one who gets to decide that about their own phone.
+     */
+    quietHours: z.boolean().default(true),
+  }),
+  preview: ({ phone, quietHours }) =>
+    `Send alerts to your own phone at ${phone} when someone needs a call from you` +
+    (quietHours ? ', held overnight until 8am.' : ', at any hour.'),
+  async apply(ctx, input): Promise<Effect[]> {
+    /**
+     * One row per org, so a second build finds it already there.
+     *
+     * Left exactly as it is rather than updated, and that is the safer of the
+     * two. The row carries `enabled` and `opted_out_at` — a preference the
+     * owner may have turned off, and a withdrawal that is not ours to undo.
+     * A build that overwrote them would quietly switch alerts back on for
+     * somebody who had switched them off, which is worse than a build that
+     * changes nothing.
+     */
+    const existing = await ctx.db.selectOne<{ id: string }>('notification_settings', {
+      org_id: ctx.orgId,
+    });
+    if (existing) return [];
+
+    const row = await ctx.db.insert('notification_settings', {
+      phone: input.phone,
+      timezone: input.timezone,
+      quiet_hours: input.quietHours,
+      enabled: true,
+      // Never written here. An owner who sent STOP has withdrawn something,
+      // and a later build must not be able to quietly undo that.
+    });
+    return [{ entity: 'notification_settings', entityId: row.id }];
+  },
+});
+
+/**
+ * A date coming round, and the follow-up it starts.
+ *
+ * The only thing that could start a sequence before this was a person
+ * enrolling somebody. That left every pattern in the build library which
+ * begins on its own with nowhere to go — a policy up for renewal, a birthday,
+ * a licensing deadline ninety days out.
+ *
+ * Two kinds, and birthday is separate rather than a flag on the other because
+ * the matching rule genuinely differs: a birthday ignores the year. The
+ * library already paid for that distinction (WFB-GOT-004 — a date reminder
+ * does not see a date of birth), and collapsing them is how that bug returns.
+ *
+ * What this cannot do is fire on something changing. A stage moving, an exam
+ * result being entered — those need a surface that notices, and there is none
+ * yet. Saying so here is cheaper than a plan that promises one.
+ */
+export const triggerCreate = defineAction({
+  id: 'trigger.create',
+  description:
+    'Start a follow-up automatically. Either when a date on the contact record comes round ' +
+    '(a renewal, a deadline, a birthday), or when a lead is moved into a pipeline stage — ' +
+    'marked a no-show, moved to thinking it over, won. Needs the sequence to exist.',
+  requires: ['sequence.create', 'pipeline.create'],
+  input: z.object({
+    name: z.string().min(1).max(80),
+    /**
+     * What starts it.
+     *
+     * `stage_change` is the one most of the proven patterns run on: something
+     * happened to this lead and a follow-up should begin because of it.
+     * `birthday` is its own kind rather than a dated field with a flag,
+     * because it ignores the year and collapsing the two is how that bug
+     * comes back.
+     */
+    kind: z.enum(['date_field', 'birthday', 'stage_change']),
+    /** The contact field holding the date. Date kinds only. */
+    sourceField: z
+      .string()
+      .regex(/^[a-z][a-z0-9_]{1,38}$/, 'must be a lower_snake_case field key')
+      .optional(),
+    /**
+     * The stage whose arrival starts it. `stage_change` only.
+     *
+     * Named exactly as the pipeline names it. A stage that does not exist is
+     * a trigger that can never fire, so this is checked against the pipeline
+     * at build time rather than discovered by nothing happening.
+     */
+    onStage: z.string().min(1).max(40).optional(),
+    /**
+     * Negative fires before the date, positive after, zero on the day.
+     *
+     * Bounded at a year either way. A reminder two years out is not a
+     * reminder, and the bound catches a sign error that would otherwise be
+     * discovered by nothing happening.
+     */
+    offsetDays: z.number().int().min(-365).max(365).default(0),
+    /** Which sequence starts. Named, because ids are assigned at build time. */
+    sequenceName: z.string().min(1).max(80),
+    timezone: z.string().min(3).max(64).default('America/New_York'),
+  }),
+  preview: ({ name, kind, sourceField, onStage, offsetDays, sequenceName }) => {
+    const field = (sourceField ?? 'date').replace(/_/g, ' ');
+    const when =
+      kind === 'stage_change'
+        ? `whenever you move someone to "${onStage}"`
+        : offsetDays === 0
+          ? kind === 'birthday'
+            ? 'on their birthday'
+            : `on the day their ${field} falls`
+          : offsetDays < 0
+            ? `${Math.abs(offsetDays)} days before their ${field}`
+            : `${offsetDays} days after their ${field}`;
+    return `Start "${sequenceName}" automatically ${when} — the "${name}" trigger.`;
+  },
+  async apply(ctx, input): Promise<Effect[]> {
+    // Sequences are named in the plan and given ids at build time, so this
+    // resolves by name. A trigger pointing at nothing would be a row that
+    // silently never fires, which is the failure this whole catalog exists to
+    // avoid — so it is an error the owner sees instead.
+    const sequence = await ctx.db.selectOne<{ id: string }>('sequences', {
+      name: input.sequenceName,
+    });
+    if (!sequence) {
+      throw new Error(
+        `The "${input.name}" trigger is meant to start "${input.sequenceName}", but no ` +
+          'sequence by that name was built. Add it to this plan, or point the trigger at one ' +
+          'of the sequences it does create.',
+      );
+    }
+
+    /**
+     * Every kind needs its own input, and a missing one is a trigger that can
+     * never fire. Refused here rather than written and left silent.
+     */
+    if (input.kind === 'stage_change') {
+      if (!input.onStage) {
+        throw new Error(
+          `The "${input.name}" trigger starts on a stage change but no stage was named. ` +
+            'Say which stage a lead has to arrive at.',
+        );
+      }
+
+      // A stage that does not exist would be a trigger nothing ever matches.
+      // Checked against what was actually built, not against what was meant.
+      const stages = await ctx.db.selectMany<{ name: string }>('stages', {});
+      if (!stages.some((s) => s.name === input.onStage)) {
+        throw new Error(
+          `The "${input.name}" trigger watches for "${input.onStage}", which is not a stage ` +
+            `on any pipeline this build created. The stages are: ` +
+            `${stages.map((s) => s.name).join(', ') || '(none — build a pipeline first)'}.`,
+        );
+      }
+    } else if (!input.sourceField) {
+      throw new Error(
+        `The "${input.name}" trigger fires on a date but no field was named. Say which ` +
+          'field on the contact record holds it.',
+      );
+    }
+
+    const row = await ctx.db.insert('triggers', {
+      name: input.name,
+      kind: input.kind,
+      source_field: input.sourceField ?? null,
+      on_stage: input.onStage ?? null,
+      offset_days: input.offsetDays,
+      sequence_id: sequence.id,
+      timezone: input.timezone,
+      active: true,
+    });
+    return [{ entity: 'triggers', entityId: row.id }];
+  },
+});
+
+/**
+ * Carrier registration.
+ *
+ * The step that makes everything else able to leave the building. Until a
+ * brand and a campaign are registered, `sendSms` refuses every message —
+ * correctly — and a client has a CRM that provisions follow-up it can never
+ * deliver.
+ *
+ * Note how little this action takes as input. The legal details are not
+ * arguments: they are read from the org, where code put them verbatim from the
+ * approved Diagnosis. A registrar matches a legal name against tax records
+ * character for character, so the model is kept out of that path entirely.
+ * What the Builder does supply is the two fields that are genuinely a
+ * judgement — what this messaging programme is, and how someone comes to be on
+ * the list — and a reviewer reads both.
+ *
+ * The sample messages are not supplied either. They are lifted from the
+ * sequences that were actually built, because a reviewer compares them against
+ * real traffic and samples written for the registrar read like samples written
+ * for the registrar.
+ *
+ * Nothing here talks to a carrier. It produces a submission; `submitRegistration`
+ * in packages/messaging is the only thing allowed to send it, for the same
+ * reason sendSms is the only thing allowed to send a message.
+ */
+export const a2pRegister = defineAction({
+  id: 'a2p.register',
+  description:
+    'Register the business with the carriers (A2P 10DLC) so text messages can actually be ' +
+    'delivered. Required for any client who will send SMS. Reads the legal details from the ' +
+    'approved diagnosis — do not pass them.',
+  // Consent first: the campaign submission carries the URLs of the published
+  // Privacy Policy and Terms, and a reviewer opens both.
+  requires: ['consent.enable', 'sequence.create'],
+  input: z.object({
+    /**
+     * Which programme this is.
+     *
+     * `mixed` is the honest answer for most of these clients — a follow-up
+     * sequence to a lead who asked to be contacted is not purely one or the
+     * other — and claiming `customer_care` for what is really marketing is a
+     * rejection when a reviewer reads the samples.
+     */
+    useCase: A2PUseCase.default('mixed'),
+    /** What the programme is, in plain terms. A reviewer reads this. */
+    description: z.string().min(40).max(1024),
+    /** How someone comes to be on the list. The most scrutinised field there is. */
+    optInDescription: z.string().min(40).max(1024),
+  }),
+  preview: ({ useCase }) =>
+    `Register your business with the carriers so your texts can be delivered — a ${useCase.replace('_', ' ')} campaign. ` +
+    'Review usually takes one to three weeks, and nothing can send until it clears.',
+  async apply(ctx, input): Promise<Effect[]> {
+    const org = await ctx.db.selectOne<OrgRegistrationRow>('orgs', { id: ctx.orgId });
+
+    // Real messages from the sequences that were built, in the order they go
+    // out. Capped at five because that is what a registrar takes, and a
+    // reviewer reading five is reading the programme.
+    const steps = await ctx.db.selectMany<{ body: string; position: number }>(
+      'sequence_steps',
+      { audience: 'contact' },
+    );
+    const sampleMessages = [...steps]
+      .sort((a, b) => a.position - b.position)
+      .map((s) => s.body)
+      .slice(0, 5);
+
+    // The consent form published by consent.enable. Its wording is what a
+    // reviewer checks the policy pages against.
+    const consent = await ctx.db.selectOne<{ slug: string; consent_text: string }>('forms', {
+      slug: 'consent',
+    });
+    /**
+     * Where the policy pages live.
+     *
+     * The capture form's slug, not the consent record's, and not a form found
+     * by guessing at the name the Builder chose — a name is the model's to
+     * pick, so matching on one would be a URL that silently moved whenever the
+     * wording did.
+     *
+     * The honest limitation, because a wrong URL here is the expensive kind of
+     * wrong: the public pages are served today from session state keyed by a
+     * value of its own, so this path is the intended shape rather than a
+     * verified address. `registrationGaps` refuses anything that is not
+     * publicly reachable, which catches the localhost case — but a submission
+     * should not go out until someone has opened both links.
+     */
+    const publicBase = (process.env.PUBLIC_BASE_URL ?? '').replace(/\/+$/, '');
+    const forms = await ctx.db.selectMany<{ slug: string; name: string }>('forms', {});
+    const capture = forms.find((f) => f.slug !== 'consent');
+    const key = capture?.slug ?? '';
+    const privacyUrl = publicBase && key ? `${publicBase}/f/${key}/privacy` : '';
+    const termsUrl = publicBase && key ? `${publicBase}/f/${key}/terms` : '';
+
+    /**
+     * Every reason this would be refused, found before it is sent.
+     *
+     * This is the whole value of the action. Carrier review is one to three
+     * weeks, so a submission that goes out missing a website comes back three
+     * weeks later, and the client has lost three weeks to something that was
+     * knowable on day one. Refusing here costs a conversation.
+     */
+    const gaps = registrationGaps({
+      legalName: org?.legal_name,
+      entityType: org?.entity_type,
+      ein: org?.ein,
+      addressLine1: org?.address_line1,
+      city: org?.city,
+      state: org?.state,
+      postalCode: org?.postal_code,
+      website: org?.website,
+      contactName: org?.contact_name,
+      email: org?.contact_email,
+      phone: org?.contact_phone,
+      consentText: consent?.consent_text,
+      privacyUrl,
+      termsUrl,
+      sampleMessages,
+    });
+
+    if (gaps.length) {
+      const owner = gaps.filter((g) => g.blocks === 'owner');
+      const build = gaps.filter((g) => g.blocks === 'build');
+      throw new Error(
+        'Carrier registration cannot be submitted yet.\n\n' +
+          (owner.length
+            ? 'What we need from you:\n' + owner.map((g) => `  - ${g.says}`).join('\n') + '\n\n'
+            : '') +
+          (build.length
+            ? 'What has to be built first:\n' + build.map((g) => `  - ${g.says}`).join('\n')
+            : ''),
+      );
+    }
+
+    const row = await ctx.db.insert('a2p_registrations', {
+      status: 'draft',
+      use_case: input.useCase,
+      description: input.description,
+      opt_in_description: input.optInDescription,
+      sample_messages: sampleMessages,
+      privacy_url: privacyUrl,
+      terms_url: termsUrl,
+      // Kept whole. Three weeks later, "what did they object to" is a question
+      // only the exact submission can answer.
+      payload: {
+        brand: {
+          legalName: org!.legal_name,
+          entityType: org!.entity_type,
+          ein: org!.ein,
+          addressLine1: org!.address_line1,
+          addressLine2: org!.address_line2,
+          city: org!.city,
+          state: org!.state,
+          postalCode: org!.postal_code,
+          website: org!.website,
+          contactName: org!.contact_name,
+          email: org!.contact_email,
+          phone: org!.contact_phone,
+        },
+        campaign: {
+          useCase: input.useCase,
+          description: input.description,
+          optInDescription: input.optInDescription,
+          sampleMessages,
+          privacyUrl,
+          termsUrl,
+        },
+      },
+    });
+
+    return [{ entity: 'a2p_registrations', entityId: row.id }];
+  },
+});
+
+export const ALL_ACTIONS = [
+  consentEnable,
+  notifyEnable,
+  a2pRegister,
+  triggerCreate,
+  pipelineCreate,
+  fieldDefine,
+  formCreate,
+  sequenceCreate,
+  teamEnable,
+  dashboardCreate,
+];

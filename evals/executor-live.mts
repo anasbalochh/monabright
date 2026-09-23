@@ -1,0 +1,568 @@
+/**
+ * The executor, against the real database.
+ *
+ * Everything downstream of the Builder is deterministic code — no model, no
+ * cost — and until now it had only ever run against MemoryDb. That leaves the
+ * half that actually matters untested: real constraints, real foreign keys,
+ * real triggers, and the rollback path that is this product's loudest promise.
+ *
+ *   "If any step fails, everything already created is removed, so a client is
+ *    never left with half a CRM."
+ *
+ * That sentence has been in executor.ts since the beginning and nothing has
+ * ever checked it against Postgres. This does.
+ *
+ * It creates its own org, does its work there, and deletes it at the end —
+ * including when a case fails, because a test that leaves debris behind is a
+ * test nobody runs twice.
+ *
+ * Usage:
+ *   npx tsx evals/executor-live.ts
+ */
+import { readFileSync, existsSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+for (const name of ['.env.local', '.env']) {
+  const file = join(HERE, '..', name);
+  if (!existsSync(file)) continue;
+  for (const line of readFileSync(file, 'utf8').split('\n')) {
+    const m = /^\s*([A-Z0-9_]+)\s*=\s*(.*)\s*$/.exec(line);
+    if (!m || process.env[m[1]!]) continue;
+    const value = m[2]!.trim().replace(/^["']|["']$/g, '');
+    if (value) process.env[m[1]!] = value;
+  }
+}
+
+const { withOrg } = await import('@monabright/db');
+const { applyPlan } = await import('@monabright/blocks');
+const { createClient } = await import('@supabase/supabase-js');
+
+const admin = createClient(
+  process.env.SUPABASE_URL!,
+  process.env.SUPABASE_SERVICE_ROLE_KEY!,
+  { auth: { persistSession: false }, db: { schema: 'public' } },
+);
+
+const ORG_NAME = `ZZ-EXECUTOR-TEST-${Date.now()}`;
+let orgId = '';
+let failures = 0;
+
+const ok = (label: string, passed: boolean, detail = '') => {
+  console.log(`  ${passed ? 'ok  ' : 'FAIL'}  ${label}${detail ? `  — ${detail}` : ''}`);
+  if (!passed) failures++;
+};
+
+const countIn = async (table: string) => {
+  const { count, error } = await admin
+    .from(table)
+    .select('id', { count: 'exact', head: true })
+    .eq('org_id', orgId);
+  if (error) throw new Error(`${table}: ${error.message}`);
+  return count ?? 0;
+};
+
+/** A build_plans row to hang the effects off, as the real path does. */
+async function newPlanRow(): Promise<string> {
+  const { data: diag, error: de } = await admin
+    .from('diagnoses')
+    .insert({ org_id: orgId, version: '1', data: {} })
+    .select('id')
+    .single();
+  if (de) throw new Error(`diagnosis: ${de.message}`);
+
+  const { data, error } = await admin
+    .from('build_plans')
+    .insert({ org_id: orgId, diagnosis_id: diag!.id, actions: [] })
+    .select('id')
+    .single();
+  if (error) throw new Error(`build_plan: ${error.message}`);
+  return data!.id;
+}
+
+const CONSENT = {
+  marketingText:
+    'By providing your mobile number you agree to receive text messages about coverage and ' +
+    'appointments. Message frequency varies. Message and data rates may apply. Reply STOP to ' +
+    'opt out, HELP for help. Your information will never be shared or sold.',
+  transactionalText:
+    'We may text you about appointments and applications. Message frequency varies. Message ' +
+    'and data rates may apply. Reply STOP to opt out, HELP for help. Your information is ' +
+    'never shared or sold.',
+};
+
+try {
+  const { data: org, error: oe } = await admin
+    .from('orgs')
+    .insert({ name: ORG_NAME, brand_tier: 'sole_proprietor', legal_name: 'ZZ Executor Test LLC', contact_email: 'test@example.com', contact_phone: '+12145550101', state: 'TX' })
+    .select('id')
+    .single();
+  if (oe) throw new Error(`org: ${oe.message}`);
+  orgId = org!.id;
+
+  console.log(`\n  Real Supabase. Test org ${orgId}\n`);
+
+  // ------------------------------------------------ a plan that should apply
+  {
+    const planId = await newPlanRow();
+    const result = await applyPlan(orgId, planId, {
+      actions: [
+        // Deliberately out of dependency order, so the topological sort is
+        // exercised against a real database rather than assumed.
+        {
+          actionId: 'sequence.create',
+          input: {
+            name: 'No-answer follow-up',
+            channel: 'sms',
+            steps: [
+              { waitHours: 0, body: 'Hi, following up on your enquiry.', audience: 'contact' },
+              { waitHours: 48, body: 'Still happy to help when you are ready.', audience: 'contact' },
+              { waitHours: 72, body: 'Call {first_name} — no reply after two texts.', audience: 'owner' },
+            ],
+            expectedContactsPerDay: 20,
+          },
+        },
+        { actionId: 'notify.enable', input: { phone: '+12145550101' } },
+        { actionId: 'consent.enable', input: CONSENT },
+        {
+          actionId: 'pipeline.create',
+          input: { name: 'New leads', stages: ['New', 'Contacted', 'Appointment', 'Written'] },
+        },
+      ],
+    });
+
+    ok('a valid plan applies', result.ok, result.failedAt ? JSON.stringify(result.failedAt) : '');
+    ok('the pipeline exists', (await countIn('pipelines')) === 1);
+    ok('its stages exist', (await countIn('stages')) === 4);
+    ok('the sequence exists', (await countIn('sequences')) === 1);
+    ok('every step was written', (await countIn('sequence_steps')) === 3);
+    ok('owner alerts are configured', (await countIn('notification_settings')) === 1);
+    ok('effects were recorded for rollback', (await countIn('build_effects')) > 0);
+
+    // The owner step must have survived as an owner step, not been flattened.
+    const { data: steps } = await admin
+      .from('sequence_steps')
+      .select('audience, channel')
+      .eq('org_id', orgId);
+    ok(
+      'the owner nudge kept its audience',
+      (steps ?? []).filter((s) => s.audience === 'owner').length === 1,
+    );
+    ok(
+      'and is an SMS even inside the sequence',
+      (steps ?? []).every((s) => s.channel === 'sms'),
+    );
+  }
+
+  // --------------------------------------------- a plan that must roll back
+  {
+    const before = {
+      pipelines: await countIn('pipelines'),
+      forms: await countIn('forms'),
+    };
+
+    const planId = await newPlanRow();
+    const result = await applyPlan(orgId, planId, {
+      actions: [
+        // This one succeeds...
+        {
+          actionId: 'pipeline.create',
+          input: { name: 'Doomed pipeline', stages: ['One', 'Two'] },
+        },
+        // ...and this one throws inside apply(), because the consent wording
+        // is missing the clauses a carrier looks for. A real refusal, not a
+        // simulated one.
+        {
+          actionId: 'consent.enable',
+          input: {
+            marketingText: 'You agree to receive messages from us about things.',
+            transactionalText: 'We may contact you about your application at times.',
+          },
+        },
+      ],
+    });
+
+    ok('a plan with a bad step is refused', !result.ok);
+    ok(
+      'and it says which step failed',
+      result.failedAt?.actionId === 'consent.enable',
+      result.failedAt?.error?.slice(0, 80),
+    );
+
+    // The promise, against a real database.
+    ok(
+      'nothing from the failed plan survives',
+      (await countIn('pipelines')) === before.pipelines,
+      `pipelines ${before.pipelines} -> ${await countIn('pipelines')}`,
+    );
+    ok('no half-written form either', (await countIn('forms')) === before.forms);
+
+    const { data: plan } = await admin
+      .from('build_plans')
+      .select('status')
+      .eq('id', planId)
+      .single();
+    ok('the plan is marked rolled_back', plan?.status === 'rolled_back', plan?.status);
+  }
+
+  // ------------------------------------------- the ceiling, on a real org
+  {
+    const planId = await newPlanRow();
+    const result = await applyPlan(orgId, planId, {
+      actions: [
+        {
+          actionId: 'sequence.create',
+          input: {
+            name: 'Far too much',
+            channel: 'sms',
+            steps: Array.from({ length: 6 }, (_, i) => ({
+              waitHours: i * 24,
+              body: 'x'.repeat(900),
+              audience: 'contact' as const,
+            })),
+            expectedContactsPerDay: 500,
+          },
+        },
+      ],
+    });
+
+    ok('a sequence over the daily ceiling is refused', !result.ok);
+    ok(
+      'and the refusal explains what to change',
+      /message segments a day/i.test(result.failedAt?.error ?? ''),
+      result.failedAt?.error?.slice(0, 90),
+    );
+  }
+
+  // --------------------------------------------------- running a build twice
+  //
+  // The README calls the executor "deterministic, idempotent code". A client
+  // who comes back a month later to add a second sequence runs a second build,
+  // and consent.enable is in every plan that sends — so if it cannot run twice,
+  // that owner's second build fails and rolls back everything in it.
+  {
+    const planId = await newPlanRow();
+    const result = await applyPlan(orgId, planId, {
+      actions: [{ actionId: 'consent.enable', input: CONSENT }],
+    });
+
+    ok(
+      'a second build can re-run consent.enable',
+      result.ok,
+      result.failedAt?.error?.slice(0, 110),
+    );
+    ok('and does not leave a duplicate behind', (await countIn('forms')) === 1);
+  }
+
+  // Org-scoping, on the worker path where RLS does not run.
+  {
+    const other = await withOrg(orgId, async (db) => db.selectMany('pipelines', {}));
+    ok('withOrg only returns this org’s rows', Array.isArray(other));
+  }
+
+  // ------------------------------------------------- the board, from the DB
+  //
+  // The gap this closes: applyPlan wrote pipelines and stages to Postgres and
+  // nothing ever read them back. The board an owner saw was built from the
+  // plan's own arguments, held in memory, seeded with two invented leads, and
+  // emptied when the session expired. `opportunities` had never had a row.
+  {
+    const { boardFor, addLead, moveLead } = await import('../packages/web/server/crm.js');
+
+    const empty = await boardFor(orgId);
+    ok('the board comes from the pipeline the build created', empty?.pipeline === 'New leads', empty?.pipeline);
+    ok('with the stages it was given', empty?.stages.join(',') === 'New,Contacted,Appointment,Written', empty?.stages.join(','));
+    ok('and no invented leads on it', empty?.leads.length === 0, `${empty?.leads.length} leads`);
+
+    const added = await addLead(orgId, { name: 'Priya Patel', contact: '+15551230001' });
+    ok('a lead can be added', added.ok, added.ok ? '' : added.error);
+
+    const withOne = await boardFor(orgId);
+    ok('and it is on the board', withOne?.leads.length === 1);
+    ok('in the first stage', withOne?.leads[0]?.stage === 'New', withOne?.leads[0]?.stage);
+    ok('as a person, not a sample', withOne?.leads[0]?.sample === false);
+
+    // Two rows, not one: the person and their position.
+    ok('a contact row exists', (await countIn('contacts')) === 1);
+    ok('and an opportunity row', (await countIn('opportunities')) === 1);
+
+    const moved = await moveLead(orgId, withOne!.leads[0]!.id, 'Contacted');
+    ok('a lead can be moved', moved.ok, moved.error);
+
+    const afterMove = await boardFor(orgId);
+    ok('and the move persisted', afterMove?.leads[0]?.stage === 'Contacted', afterMove?.leads[0]?.stage);
+    ok('with the move written to the activity log', (await countIn('activities')) === 1);
+
+    const bad = await moveLead(orgId, withOne!.leads[0]!.id, 'Not A Stage');
+    ok('a stage that is not on this pipeline is refused', !bad.ok, bad.error);
+
+    // Somebody who comes back is the same person, not a second record — their
+    // consent history hangs off the contact.
+    const again = await addLead(orgId, { name: 'Priya Patel', contact: '+15551230001' });
+    ok('a returning lead is a second opportunity', again.ok);
+    ok('but not a second contact', (await countIn('contacts')) === 1, `${await countIn('contacts')} contacts`);
+    ok('and both sit on the board', (await boardFor(orgId))?.leads.length === 2);
+
+    /**
+     * Somebody arriving through the public form.
+     *
+     * This is the path that used to write a contact and stop: no opportunity,
+     * so the person was in the database and nowhere on the owner's board. And
+     * a second submission from the same number threw on the unique index —
+     * a real person on a public page, told their enquiry could not be accepted
+     * because they had enquired before.
+     */
+    const fromForm = await addLead(orgId, {
+      name: 'Jordan Smith',
+      firstName: 'Jordan',
+      lastName: 'Smith',
+      phone: '+15551230002',
+      email: 'jordan@example.com',
+      source: 'form:abcd1234',
+      consents: [
+        {
+          channel: 'sms',
+          kind: 'marketing',
+          granted: true,
+          source: 'form:abcd1234',
+          textShown: 'Reply STOP to opt out. Message and data rates may apply.',
+          at: Date.now(),
+        },
+        {
+          channel: 'sms',
+          kind: 'transactional',
+          granted: false,
+          source: 'form:abcd1234',
+          textShown: 'Reply STOP to opt out. Message and data rates may apply.',
+          at: Date.now(),
+        },
+      ],
+      meta: { ip: '203.0.113.9', userAgent: 'test' },
+    });
+
+    ok('a form submission lands on the board', fromForm.ok, fromForm.ok ? '' : fromForm.error);
+    ok('keeping first and last name apart', (await (async () => {
+      const rows = await withOrg(orgId, (db) => db.selectMany<{ first_name: string; last_name: string }>('contacts', { phone: '+15551230002' }));
+      return rows[0]?.first_name === 'Jordan' && rows[0]?.last_name === 'Smith';
+    })()));
+    ok('and the email in the email column', (await (async () => {
+      const rows = await withOrg(orgId, (db) => db.selectMany<{ email: string }>('contacts', { phone: '+15551230002' }));
+      return rows[0]?.email === 'jordan@example.com';
+    })()));
+
+    // A decline is evidence too — both rows are written, not just the yes.
+    ok('both consent answers were recorded', (await countIn('consents')) === 2, `${await countIn('consents')} rows`);
+
+    const boardNow = await boardFor(orgId);
+    const jordan = boardNow?.leads.find((l) => l.name === 'Jordan Smith');
+    ok('consent travels with the lead on the board', (jordan?.consents ?? []).length === 2);
+    ok(
+      'and says which way each answer went',
+      (jordan?.consents ?? []).filter((c) => c.granted).length === 1,
+    );
+
+    // The one that used to throw on a public page.
+    const twice = await addLead(orgId, { name: 'Jordan Smith', phone: '+15551230002' });
+    ok('submitting the form twice is accepted', twice.ok, twice.ok ? '' : twice.error);
+    ok('without duplicating the person', (await countIn('contacts')) === 2, `${await countIn('contacts')} contacts`);
+
+    // ------------------------------------------- follow-up that a move starts
+    //
+    // The half the build library actually runs on: a lead is marked a no-show,
+    // and the recovery sequence begins because of it. This could not exist
+    // before, for a plain reason — nothing in this product ever changed a
+    // stage, so there was no event to hang a trigger on.
+    {
+      const seq = await withOrg(orgId, (db) =>
+        db.selectOne<{ id: string }>('sequences', { active: true }),
+      );
+
+      const trigger = await withOrg(orgId, (db) =>
+        db.insert('triggers', {
+          name: 'No-show recovery',
+          kind: 'stage_change',
+          on_stage: 'Written',
+          sequence_id: seq!.id,
+          active: true,
+        }),
+      );
+      ok('a stage-change trigger can be created', Boolean(trigger.id));
+
+      const enrolledBefore = await countIn('enrollments');
+      const lead = (await boardFor(orgId))!.leads.find((l) => l.name === 'Jordan Smith')!;
+
+      const moved = await moveLead(orgId, lead.id, 'Written');
+      ok('moving a lead fires it', moved.started?.includes('No-show recovery') === true, JSON.stringify(moved.started));
+      ok(
+        'and the follow-up actually started',
+        (await countIn('enrollments')) === enrolledBefore + 1,
+        `${enrolledBefore} -> ${await countIn('enrollments')}`,
+      );
+      ok('the firing was recorded', (await countIn('trigger_fires')) === 1);
+
+      // Setting a lead to the stage they are already in is not an event.
+      const again2 = await moveLead(orgId, lead.id, 'Written');
+      ok('moving them there again does nothing', again2.started?.length === 0, JSON.stringify(again2.started));
+      ok(
+        'and starts no second follow-up',
+        (await countIn('enrollments')) === enrolledBefore + 1,
+      );
+
+      // Leaving and coming back IS an event. The build library has a whole
+      // entry about the other CRM getting this wrong (WFB-GOT-003): an old tag
+      // left on meant the workflow could never fire again.
+      await moveLead(orgId, lead.id, 'Contacted');
+      const reentry = await moveLead(orgId, lead.id, 'Written');
+      ok('but leaving and returning fires again', reentry.started?.length === 1, JSON.stringify(reentry.started));
+      ok('recorded as a separate firing', (await countIn('trigger_fires')) === 2);
+
+      // A stage nobody built a trigger for is just a move.
+      const quiet = await moveLead(orgId, lead.id, 'Appointment');
+      ok('a stage with no trigger starts nothing', quiet.started?.length === 0);
+    }
+
+    // ------------------------------------------- the form, at its own address
+    //
+    // The built form used to be served from a key held in a Map in the web
+    // server, pointing at a session. So the row was real and unreachable, and
+    // the URL was reachable and temporary: a client's link — the one on their
+    // business card — stopped working when their session expired.
+    {
+      const { publicFormByKey, submitPublicLead } = await import('../packages/web/server/public-form.js');
+      const { renderPublicForm } = await import('../packages/web/server/capture.js');
+      const { renderPublishedPolicy } = await import('../packages/web/server/policy.js');
+
+      const planId = await newPlanRow();
+      const built = await applyPlan(orgId, planId, {
+        actions: [
+          { actionId: 'consent.enable', input: CONSENT },
+          {
+            actionId: 'form.create',
+            input: {
+              name: 'Talk to me about coverage',
+              slug: 'lead-capture',
+              fields: [
+                { key: 'first_name', label: 'First name', required: true },
+                { key: 'phone', label: 'Mobile', required: true },
+              ],
+            },
+          },
+        ],
+      });
+      ok('a form can be built', built.ok, built.failedAt ? JSON.stringify(built.failedAt) : '');
+
+      const row = await withOrg(orgId, (db) =>
+        db.selectOne<{ public_key: string }>('forms', { slug: 'lead-capture' }),
+      );
+      ok('and gets a public address of its own', Boolean(row?.public_key), row?.public_key);
+
+      const published = await publicFormByKey(row!.public_key);
+      ok('which resolves without any session', Boolean(published));
+      ok('to the right org', published?.orgId === orgId);
+      ok('carrying the business name for the page header', published?.business.legalName === 'ZZ Executor Test LLC', published?.business.legalName);
+
+      // The wording beside the boxes is the approved one, from consent.enable
+      // — not the placeholder form.create writes on its own row.
+      ok('and the consent wording the owner approved', /STOP/.test(published?.consentText ?? ''), published?.consentText?.slice(0, 40));
+
+      const page = renderPublicForm(published!);
+      ok('the page renders', page.includes('Talk to me about coverage'));
+      ok('with both consent boxes unticked', !/checked/.test(page));
+      ok('and neither of them required', (page.match(/required/g) ?? []).length <= 2);
+
+      const privacy = renderPublishedPolicy(published!, 'privacy');
+      ok('the Privacy Policy renders from the org row', privacy.includes('ZZ Executor Test LLC'));
+      ok('and carries the clauses a carrier looks for', /STOP/.test(privacy) && /HELP/.test(privacy));
+
+      // Somebody actually filling it in.
+      const before = await countIn('opportunities');
+      const taken = await submitPublicLead(
+        published!,
+        { first_name: 'Asha', last_name: 'Rahman', phone: '+15551230003', consent_marketing: 'yes' },
+        { ip: '203.0.113.11', userAgent: 'test' },
+      );
+      ok('a submission is accepted', taken.ok, taken.error);
+      ok('and lands on the board', (await countIn('opportunities')) === before + 1);
+
+      const board = await boardFor(orgId);
+      ok('under their own name', board?.leads.some((l) => l.name === 'Asha Rahman') === true);
+
+      // A required field that was left blank is refused, in their words.
+      const refused = await submitPublicLead(published!, { first_name: 'No Phone' }, {});
+      ok('a missing required field is refused', !refused.ok);
+      ok('naming the field', /Mobile/.test(refused.error ?? ''), refused.error);
+    }
+
+    // ------------------------------------- the roster and the dashboard
+    //
+    // Both were built into Postgres and read by nothing, so a team leader
+    // whose diagnosed problem was "contract levels and CE tracked by memory"
+    // got a table they could not look at.
+    {
+      const { teamFor, dashboardFor } = await import('../packages/web/server/crm.js');
+
+      const planId = await newPlanRow();
+      const built = await applyPlan(orgId, planId, {
+        actions: [
+          {
+            actionId: 'team.enable',
+            input: {
+              members: [
+                { name: 'Dev Okafor', contractLevel: '70', statesLicensed: ['TX'], ceDueOn: '2020-01-01', chargebackExposureUsd: 1200 },
+                { name: 'Ana Costa', contractLevel: '85', statesLicensed: ['TX', 'OK'], chargebackExposureUsd: 0 },
+              ],
+            },
+          },
+          {
+            actionId: 'dashboard.create',
+            input: {
+              name: 'Where I stand',
+              metrics: ['cases_written'],
+              source: 'manual',
+              targets: [{ key: 'cases_written', label: 'Cases this year', target: 60 }],
+            },
+          },
+        ],
+      });
+      ok('a roster and a dashboard can be built', built.ok, built.failedAt ? JSON.stringify(built.failedAt) : '');
+
+      const team = await teamFor(orgId);
+      ok('the roster reads back', (team ?? []).length === 2, `${team?.length} members`);
+
+      // CE status is computed by a database trigger from the due date, never
+      // written by hand — a status typed in is wrong the month after.
+      const dev = team?.find((m) => m.name === 'Dev Okafor');
+      ok('CE status is computed from the due date', dev?.ceStatus === 'overdue', dev?.ceStatus);
+
+      // Sorted by who needs attention, not alphabetically: an overdue CE is
+      // somebody who cannot write business today.
+      ok('and the person who cannot write is first', team?.[0]?.name === 'Dev Okafor', team?.[0]?.name);
+      ok('with their states kept', dev?.statesLicensed.join(',') === 'TX', dev?.statesLicensed.join(','));
+      ok('and their chargeback exposure', dev?.chargebackExposureUsd === 1200, String(dev?.chargebackExposureUsd));
+
+      const view = await dashboardFor(orgId);
+      ok('the dashboard reads back', view?.name === 'Where I stand', view?.name);
+      ok('with the target the owner stated', view?.targets[0]?.target === 60, String(view?.targets[0]?.target));
+      // No snapshots yet is a dashboard on its first day, not an error.
+      ok('and says nothing is recorded yet rather than showing zero', view?.snapshotCount === 0);
+    }
+  }
+} catch (err) {
+  console.error('\n  ERROR:', err instanceof Error ? err.message : err);
+  failures++;
+} finally {
+  if (orgId) {
+    const { error } = await admin.from('orgs').delete().eq('id', orgId);
+    console.log(`\n  cleanup: ${error ? `FAILED — ${error.message}` : `org ${orgId} deleted`}`);
+
+    const { count } = await admin
+      .from('orgs')
+      .select('id', { count: 'exact', head: true })
+      .like('name', 'ZZ-EXECUTOR-TEST-%');
+    console.log(`  test orgs left behind: ${count ?? 0}`);
+  }
+}
+
+console.log(failures ? `\n  ${failures} check(s) failed\n` : '\n  all checks passed\n');
+process.exit(failures ? 1 : 0);

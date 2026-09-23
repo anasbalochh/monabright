@@ -1,0 +1,74 @@
+{
+  "label": "tighter-turns",
+  "when": "2026-09-23T19:53:33.118Z",
+  "results": [
+    {
+      "persona": "solo-iul",
+      "turns": 22,
+      "complete": true,
+      "sessionId": "810ce111-4439-49de-bbcd-8959bcc29c46",
+      "checks": [
+        {
+          "field": "business.contactName",
+          "want": "Jane Doe",
+          "got": "Jane Doe",
+          "pass": true
+        },
+        {
+          "field": "business.legalName",
+          "want": "Jane Doe Insurance",
+          "got": "Jane Doe Insurance",
+          "pass": true
+        },
+        {
+          "field": "business.entityType",
+          "want": "sole_proprietor",
+          "got": "sole_proprietor",
+          "pass": true
+        },
+        {
+          "field": "business.state",
+          "want": "IL",
+          "got": "IL",
+          "pass": true
+        },
+        {
+          "field": "practice.teamSize",
+          "want": 2,
+          "got": 2,
+          "pass": true
+        },
+        {
+          "field": "practice.statesLicensed",
+          "want": [
+            "IL",
+            "MO"
+          ],
+          "got": [
+            "IL",
+            "MO"
+          ],
+          "pass": true
+        },
+        {
+          "field": "leadFlow.monthlyVolume",
+          "want": 60,
+          "got": 60,
+          "pass": true
+        },
+        {
+          "field": "leadFlow.whatHappensAfterNoAnswer",
+          "want": "*nonempty*",
+          "got": "nothing - one attempt then abandoned",
+          "pass": true
+        },
+        {
+          "field": "practice.carriersAppointed (not claimed)",
+          "want": "assumed | missing",
+          "got": "missing",
+          "pass": true
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,334 @@
+import { useEffect, useRef, useState } from 'react';
+import type { SessionView } from '../api.js';
+import { ConfidenceDot, type Confidence } from '../components/Field.js';
+import { useSpeech } from '../speech.js';
+import { useVapi } from '../vapi.js';
+
+/**
+ * The conversation.
+ *
+ * One column, one question at a time. The Diagnosis used to sit in a panel
+ * down the right-hand side, filling in as you talked — which was informative
+ * and made the whole thing read as a form with a chat attached to it. It is
+ * still here, one tap away, but the conversation is the screen now.
+ *
+ * Three ways to answer, and the screen is the same conversation in all three:
+ *
+ *   - `off`     — typing. Always available, and always the fallback.
+ *   - `browser` — the machine's own speechSynthesis and SpeechRecognition.
+ *                 Free, no keys, no account. Chrome and Edge only for hearing.
+ *   - `vapi`    — a real call in the page: Deepgram hears, ElevenLabs speaks,
+ *                 and barge-in works. Costs by the minute, so the meter is on
+ *                 screen rather than on a dashboard somebody checks later.
+ *
+ * The server's transcript is what gets rendered in every mode. Vapi's own
+ * transcript events are used only for the line the caller is still saying —
+ * which means there is exactly one record of the conversation, and it is the
+ * one the Coach actually read.
+ */
+
+export type VoiceMode = 'off' | 'browser' | 'vapi';
+
+const WATCHED: { path: string; label: string }[] = [
+  { path: 'business.contactName', label: 'Your name' },
+  { path: 'practice.contractLevel', label: 'Contract level' },
+  { path: 'practice.statesLicensed', label: 'Licensed in' },
+  { path: 'practice.productsSold', label: 'Products' },
+  { path: 'practice.teamSize', label: 'Team size' },
+  { path: 'leadFlow.sources', label: 'Lead sources' },
+  { path: 'leadFlow.monthlyVolume', label: 'Leads a month' },
+  { path: 'leadFlow.whatHappensAfterNoAnswer', label: 'After no answer' },
+  { path: 'operations.currentTools', label: 'Uses today' },
+  { path: 'operations.channels', label: 'Follow up by' },
+  { path: 'goals.twelveMonths', label: 'Twelve month goal' },
+  { path: 'practice.ceStatus', label: 'CE status' },
+  { path: 'business.legalName', label: 'Legal name' },
+  { path: 'business.entityType', label: 'Entity type' },
+  { path: 'business.email', label: 'Email' },
+  { path: 'business.phone', label: 'Mobile' },
+  { path: 'business.state', label: 'State' },
+  { path: 'business.website', label: 'Website' },
+];
+
+const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+
+export function Talk({
+  session,
+  busy,
+  voice,
+  onSend,
+  onReview,
+  onVoiceChange,
+  onRefresh,
+}: {
+  session: SessionView;
+  busy: boolean;
+  voice: VoiceMode;
+  onSend(message: string): void;
+  onReview(): void;
+  onVoiceChange(mode: VoiceMode): void;
+  /** Pull the server's transcript and Diagnosis after a spoken turn lands. */
+  onRefresh(): void;
+}) {
+  const [text, setText] = useState('');
+  const [missed, setMissed] = useState(false);
+  const [showCaptured, setShowCaptured] = useState(false);
+  const endRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const speech = useSpeech();
+  const call = useVapi(session.id, onRefresh);
+
+  // How much of the transcript has already been read aloud. A ref, not state,
+  // so re-rendering never makes Sage repeat herself.
+  const spokenTo = useRef(0);
+
+  // Vapi's own turn-taking replaces this one entirely: the call is placed once
+  // when the mode is chosen, and Vapi decides when to listen from then on.
+  useEffect(() => {
+    if (voice === 'vapi' && call.phase === 'idle') void call.start();
+    if (voice !== 'vapi' && (call.phase === 'live' || call.phase === 'connecting')) call.stop();
+  }, [voice, call.phase]);
+
+  // The call went wrong, or ran out its limit. Typing is always still there.
+  useEffect(() => {
+    if (voice === 'vapi' && call.phase === 'failed') onVoiceChange('off');
+  }, [voice, call.phase]);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [session.history.length, busy, call.partial]);
+
+  // The keyboard should be ready the moment she stops asking.
+  useEffect(() => {
+    if (voice === 'off' && !busy) inputRef.current?.focus();
+  }, [session.history.length, busy, voice]);
+
+  // Speak each new question, then listen for the answer. Browser mode only.
+  useEffect(() => {
+    if (voice !== 'browser' || busy) return;
+    const last = session.history.length - 1;
+    if (last < 0 || spokenTo.current > last) return;
+
+    const turn = session.history[last]!;
+    spokenTo.current = last + 1;
+    if (turn.role !== 'assistant') return;
+
+    setMissed(false);
+    speech.say(turn.content, () => {
+      speech.hear(
+        (heard) => onSend(heard),
+        // Nothing usable came back — no mic, no permission, or silence.
+        () => setMissed(true),
+      );
+    });
+  }, [session.history.length, busy, voice]);
+
+  function send() {
+    const message = text.trim();
+    if (!message || busy) return;
+    setText('');
+    setMissed(false);
+    onSend(message);
+  }
+
+  function listenAgain() {
+    setMissed(false);
+    speech.hear((heard) => onSend(heard), () => setMissed(true));
+  }
+
+  const confidence = (session.draft.confidence ?? {}) as Record<string, Confidence>;
+  const known = WATCHED.filter((f) => value(session.draft, f.path) !== null).length;
+
+  const status = speech.speaking
+    ? 'Sage is speaking…'
+    : speech.listening
+      ? 'Listening — just answer out loud'
+      : missed
+        ? "Didn't catch that. Tap the mic, or type below."
+        : 'Tap the mic to answer';
+
+  /**
+   * The caller's line, before the server has it.
+   *
+   * Rendered separately from the transcript rather than merged into it: the
+   * server's history is the record, and a line only joins it once the Coach has
+   * actually read it. Until then this is what the caller sees themselves say.
+   */
+  const lastHeard = [...session.history].reverse().find((t) => t.role === 'user')?.content ?? '';
+  const settled = call.transcript.filter((l) => l.role === 'user').at(-1)?.content ?? '';
+  const pending = call.partial || (settled && settled !== lastHeard ? settled : '');
+
+  const nearLimit = call.maxSeconds > 0 && call.seconds > call.maxSeconds - 60;
+
+  return (
+    <div className="chat">
+      <div className="thread">
+        {session.history.map((turn, i) => (
+          <div key={i} className={`say ${turn.role}`}>
+            {turn.content}
+          </div>
+        ))}
+        {voice === 'vapi' && pending && <div className="say user pending">{pending}</div>}
+        {busy && <div className="say assistant thinking">…</div>}
+        <div ref={endRef} />
+      </div>
+
+      <div className="ask">
+        {voice === 'vapi' && (
+          <div className={`callbar ${call.phase} ${call.speaking ? 'speaking' : ''}`}>
+            <span className="levels" aria-hidden="true">
+              {[0, 1, 2, 3, 4].map((i) => (
+                <span key={i} className={`lvl ${i <= call.level ? 'on' : ''}`} />
+              ))}
+            </span>
+
+            <span className="callstatus">
+              {call.phase === 'connecting'
+                ? 'Connecting…'
+                : call.phase === 'live'
+                  ? call.speaking
+                    ? 'Sage is speaking — interrupt any time'
+                    : call.muted
+                      ? 'Microphone off'
+                      : 'Listening'
+                  : 'Call ended'}
+            </span>
+
+            {/* The credit meter, on screen while it runs rather than on an
+                invoice afterwards. */}
+            <span className={`meter ${nearLimit ? 'warn' : ''}`} title="This call, so far">
+              {clock(call.seconds)} · ${call.costUsd.toFixed(3)}
+              {nearLimit && <em> · ends at {clock(call.maxSeconds)}</em>}
+            </span>
+
+            {/* Vapi ends a call on its own at the duration limit, or when the
+                owner says goodbye. Offer the way back rather than making them
+                restart the conversation. */}
+            {call.phase === 'ended' ? (
+              <button className="linkish" onClick={() => void call.start()}>
+                Call again
+              </button>
+            ) : (
+              <button className="linkish" onClick={call.toggleMute} disabled={call.phase !== 'live'}>
+                {call.muted ? 'Unmute' : 'Mute'}
+              </button>
+            )}
+            <button className="linkish" onClick={() => onVoiceChange('off')}>
+              {call.phase === 'ended' ? 'Back to typing' : 'End call'}
+            </button>
+          </div>
+        )}
+
+        {voice === 'browser' && (
+          <div
+            className={`voicebar ${speech.listening ? 'listening' : ''} ${speech.speaking ? 'speaking' : ''}`}
+          >
+            <button
+              className="mic"
+              onClick={speech.listening ? speech.hush : listenAgain}
+              disabled={busy || speech.speaking || !speech.canListen}
+              aria-label={speech.listening ? 'Stop listening' : 'Answer out loud'}
+            >
+              <span className="micglyph" />
+            </button>
+            <span className="voicestatus">
+              {speech.canListen
+                ? status
+                : 'This browser cannot listen — Chrome or Edge can. Sage will still read aloud; type your answers.'}
+            </span>
+            <button className="linkish" onClick={() => { speech.hush(); onVoiceChange('off'); }}>
+              Switch to typing
+            </button>
+          </div>
+        )}
+
+        {call.error && <p className="err">{call.error}</p>}
+
+        <div className="composer">
+          <textarea
+            ref={inputRef}
+            rows={1}
+            value={text}
+            placeholder={voice === 'off' ? 'Type your answer, then press Enter' : 'Or type your answer'}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                send();
+              }
+            }}
+          />
+          <button className="btn" onClick={send} disabled={busy || !text.trim()}>
+            Send
+          </button>
+        </div>
+
+        <div className="underbar">
+          <button className="linkish" onClick={() => setShowCaptured((v) => !v)}>
+            {showCaptured ? 'Hide' : 'What Sage has picked up'} · {known} of {WATCHED.length}
+          </button>
+
+          {voice === 'off' && speech.canSpeak && (
+            <button
+              className="linkish"
+              onClick={() => {
+                // Read the question already on screen rather than waiting for
+                // the next one, or turning voice on looks like it did nothing.
+                spokenTo.current = Math.max(0, session.history.length - 1);
+                onVoiceChange('browser');
+              }}
+            >
+              Let Sage speak
+            </button>
+          )}
+
+          <span className="spacer" />
+
+          <button
+            className={session.complete ? 'btn small' : 'linkish'}
+            onClick={() => {
+              if (voice === 'vapi') onVoiceChange('off');
+              onReview();
+            }}
+            disabled={session.history.length < 2}
+          >
+            {session.complete ? 'Review my summary' : 'Skip to summary'}
+          </button>
+        </div>
+
+        {showCaptured && (
+          <div className="captured">
+            <p className="hint">
+              A gold dot means she inferred it rather than heard it, and you get asked about it
+              before anything is built.
+            </p>
+            <div className="kv">
+              {WATCHED.map((f) => {
+                const v = value(session.draft, f.path);
+                return (
+                  <div className="row" key={f.path}>
+                    <span className="k">
+                      <ConfidenceDot level={confidence[f.path]} />
+                      {f.label}
+                    </span>
+                    <span className={`v ${v === null ? 'empty' : ''}`}>
+                      {v === null ? 'not yet' : v}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function value(draft: Record<string, any>, path: string): string | null {
+  const raw = path.split('.').reduce<any>((o, k) => (o == null ? o : o[k]), draft);
+  if (raw === undefined || raw === null || raw === '') return null;
+  if (Array.isArray(raw)) return raw.length ? raw.join(', ') : null;
+  if (typeof raw === 'string') return raw.replace(/_/g, ' ');
+  return String(raw);
+}

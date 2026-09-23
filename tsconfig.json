@@ -1,0 +1,36 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022"],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+
+    "strict": true,
+    "noUncheckedIndexedAccess": false,
+    "noImplicitOverride": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "exactOptionalPropertyTypes": false,
+
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "resolveJsonModule": true,
+    "noEmit": true,
+
+    "paths": {
+      "@monabright/shared": ["./packages/shared/src/index.ts"],
+      "@monabright/knowledge": ["./packages/knowledge/src/index.ts"],
+      "@monabright/db": ["./packages/db/src/index.ts"],
+      "@monabright/blocks": ["./packages/blocks/src/index.ts"],
+      "@monabright/messaging": ["./packages/messaging/src/index.ts"],
+      "@monabright/agents": ["./packages/agents/src/index.ts"]
+    },
+    "baseUrl": "."
+  },
+  "include": ["packages/**/*.ts", "apps/**/*.ts", "tests/**/*.ts"],
+  // packages/web is a browser app and carries its own tsconfig — DOM types,
+  // JSX, bundler resolution. Typechecked by `npm run typecheck` inside that
+  // package rather than here, so the Node build stays free of DOM globals.
+  "exclude": ["node_modules", "**/dist", "packages/web"]
+}

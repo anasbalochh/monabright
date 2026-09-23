@@ -1,0 +1,532 @@
+import { withOrg, type OrgDb } from '@monabright/db';
+import { computeSignals } from '@monabright/shared';
+import type { Board, ConsentRecord, Lead } from './sessions.js';
+
+/**
+ * The CRM, reading and writing the database the build wrote to.
+ *
+ * This closes a gap that made the whole product a demonstration of itself.
+ * `applyPlan` genuinely created pipelines, stages and sequences in Postgres —
+ * that part was real and is tested against the live database. But nothing ever
+ * read any of it back. The board an owner looked at after their build was
+ * assembled from the *plan's arguments* and held in session memory, seeded
+ * with two invented leads, and every lead they added afterwards went into an
+ * in-memory array that died with the session.
+ *
+ * So a build produced rows nobody could see, under a screen that looked like
+ * it worked. `opportunities` — the table that holds where a lead has got to —
+ * had never had a single row written to it.
+ *
+ * Everything here is org-scoped through withOrg, so a read cannot reach
+ * another tenant: the handle applies org_id before any of this code sees it.
+ */
+
+interface PipelineRow {
+  id: string;
+  name: string;
+}
+interface StageRow {
+  id: string;
+  pipeline_id: string;
+  name: string;
+  position: number;
+}
+interface ContactRow {
+  id: string;
+  first_name: string | null;
+  last_name: string | null;
+  email: string | null;
+  phone: string | null;
+  created_at: string;
+}
+interface OpportunityRow {
+  id: string;
+  contact_id: string;
+  pipeline_id: string;
+  stage_id: string;
+  created_at: string;
+}
+interface ConsentRow {
+  contact_id: string;
+  channel: 'sms' | 'email';
+  kind: 'marketing' | 'transactional';
+  granted: boolean;
+  source: string;
+  text_shown: string;
+  created_at: string;
+}
+
+/** The pipeline a lead belongs on: the first one the build created. */
+async function firstPipeline(db: OrgDb): Promise<{ pipeline: PipelineRow; stages: StageRow[] } | null> {
+  const pipelines = await db.selectMany<PipelineRow>('pipelines', {});
+  const pipeline = pipelines[0];
+  if (!pipeline) return null;
+
+  const stages = (await db.selectMany<StageRow>('stages', { pipeline_id: pipeline.id })).sort(
+    (a, b) => a.position - b.position,
+  );
+  return { pipeline, stages };
+}
+
+const displayName = (c: ContactRow) =>
+  [c.first_name, c.last_name].filter(Boolean).join(' ').trim() || c.phone || c.email || 'Unnamed';
+
+/**
+ * The board, from the database.
+ *
+ * Returns null when no pipeline exists — which means no build has run, and is
+ * different from a build that produced an empty board. The caller says so.
+ */
+export async function boardFor(orgId: string): Promise<Board | null> {
+  return withOrg(orgId, async (db) => {
+    const found = await firstPipeline(db);
+    if (!found) return null;
+    const { pipeline, stages } = found;
+
+    const opportunities = await db.selectMany<OpportunityRow>('opportunities', {
+      pipeline_id: pipeline.id,
+    });
+    const contacts = await db.selectMany<ContactRow>('contacts', {});
+    const byContact = new Map(contacts.map((c) => [c.id, c]));
+
+    const stageName = new Map(stages.map((s) => [s.id, s.name]));
+
+    // Consent travels with the lead, because the question an owner asks about
+    // a row on this board is usually "may I text this person" — and the honest
+    // answer is the wording they were shown, not a tick.
+    const consents = await db.selectMany<ConsentRow>('consents', {});
+    const consentByContact = new Map<string, ConsentRecord[]>();
+    for (const row of consents) {
+      const list = consentByContact.get(row.contact_id) ?? [];
+      list.push({
+        channel: row.channel,
+        kind: row.kind,
+        granted: row.granted,
+        source: row.source,
+        textShown: row.text_shown,
+        at: new Date(row.created_at).getTime(),
+      });
+      consentByContact.set(row.contact_id, list);
+    }
+
+    const leads: Lead[] = [];
+    for (const o of opportunities) {
+      const contact = byContact.get(o.contact_id);
+      // An opportunity whose contact is gone is a broken row, not a lead.
+      if (!contact) continue;
+
+      const consentsFor = consentByContact.get(o.contact_id);
+      leads.push({
+        // The opportunity id, not the contact's: this is a lead's position on
+        // the board, and moving it is an update to the opportunity.
+        id: o.id,
+        name: displayName(contact),
+        contact: contact.phone ?? contact.email ?? '',
+        stage: stageName.get(o.stage_id) ?? stages[0]?.name ?? 'New',
+        // Nothing here is seeded. Every row is somebody who actually arrived.
+        sample: false,
+        createdAt: new Date(o.created_at).getTime(),
+        ...(consentsFor ? { consents: consentsFor } : {}),
+      });
+    }
+    leads.sort((a, b) => b.createdAt - a.createdAt);
+
+    return { pipeline: pipeline.name, stages: stages.map((s) => s.name), leads };
+  });
+}
+
+export interface NewLead {
+  name: string;
+  /**
+   * A phone or an email, however the owner typed it into one box.
+   *
+   * The board's own "add a lead" has a single field, so this is parsed. A
+   * form has separate fields and should pass them below instead — guessing at
+   * a value somebody already told us apart is how an email ends up in a phone
+   * column.
+   */
+  contact?: string;
+  firstName?: string;
+  lastName?: string;
+  phone?: string;
+  email?: string;
+  source?: string;
+  consents?: ConsentRecord[];
+  meta?: { ip?: string; userAgent?: string };
+}
+
+/**
+ * Puts a person on the board.
+ *
+ * Two rows, not one: a `contact` is the person, an `opportunity` is their
+ * position in a pipeline. Keeping them apart is what lets the same person
+ * come back next year as a second opportunity without becoming a second
+ * person — and it is why the phone number is unique per org while the
+ * opportunity is not.
+ */
+export async function addLead(
+  orgId: string,
+  lead: NewLead,
+): Promise<{ ok: true; lead: Lead } | { ok: false; error: string }> {
+  const name = lead.name.trim();
+  if (!name) return { ok: false, error: 'A lead needs a name.' };
+
+  return withOrg(orgId, async (db) => {
+    const found = await firstPipeline(db);
+    if (!found) return { ok: false as const, error: 'Nothing is built yet.' };
+    const { pipeline, stages } = found;
+
+    const first = stages[0];
+    if (!first) return { ok: false as const, error: 'That pipeline has no stages.' };
+
+    // Explicit fields win. Only the single-box case is parsed.
+    const [parsedFirst, ...rest] = name.split(/\s+/);
+    const raw = (lead.contact ?? '').trim();
+    const looksLikeEmail = raw.includes('@');
+
+    const firstName = lead.firstName?.trim() || parsedFirst || name;
+    const lastName = lead.lastName?.trim() || rest.join(' ') || null;
+    const phone = lead.phone?.trim() || (!looksLikeEmail && raw ? raw : null) || null;
+    const email = lead.email?.trim() || (looksLikeEmail ? raw : null) || null;
+
+    /**
+     * Somebody already on file keeps their record.
+     *
+     * contacts is unique on (org_id, phone), so a returning lead would
+     * otherwise fail the insert and take the request down. Reusing the contact
+     * is also the right answer on its own terms: their consent history is
+     * attached to it, and a second row would silently lose it.
+     */
+    const existing = phone ? await db.selectOne<ContactRow>('contacts', { phone }) : null;
+
+    const contactId =
+      existing?.id ??
+      (
+        await db.insert('contacts', {
+          first_name: firstName,
+          last_name: lastName,
+          phone,
+          email,
+          source: lead.source ?? 'manual',
+        })
+      ).id;
+
+    const opportunity = await db.insert('opportunities', {
+      contact_id: contactId,
+      pipeline_id: pipeline.id,
+      stage_id: first.id,
+    });
+
+    // Consent is append-only and belongs to the person, not the opportunity.
+    if (lead.consents?.length) {
+      await db.insertMany(
+        'consents',
+        lead.consents.map((c) => ({
+          contact_id: contactId,
+          channel: c.channel,
+          kind: c.kind,
+          granted: c.granted,
+          source: c.source,
+          text_shown: c.textShown,
+          ip: lead.meta?.ip ?? null,
+          user_agent: lead.meta?.userAgent ?? null,
+        })),
+      );
+    }
+
+    return {
+      ok: true as const,
+      lead: {
+        id: opportunity.id,
+        name,
+        contact: phone ?? email ?? raw,
+        stage: first.name,
+        sample: false,
+        createdAt: Date.now(),
+        ...(lead.consents?.length ? { consents: lead.consents } : {}),
+      } satisfies Lead,
+    };
+  });
+}
+
+/**
+ * Moves a lead to another stage.
+ *
+ * Takes the stage by name because that is what the board shows and what the
+ * owner clicked. Resolving it here rather than trusting an id from the browser
+ * also means a stage from another pipeline cannot be set by hand.
+ */
+export async function moveLead(
+  orgId: string,
+  opportunityId: string,
+  stageName: string,
+): Promise<{ ok: boolean; error?: string; started?: string[] }> {
+  return withOrg(orgId, async (db) => {
+    const opportunity = await db.selectOne<OpportunityRow>('opportunities', { id: opportunityId });
+    if (!opportunity) return { ok: false, error: 'That lead is not on the board.' };
+
+    const stages = await db.selectMany<StageRow>('stages', {
+      pipeline_id: opportunity.pipeline_id,
+    });
+    const target = stages.find((s) => s.name === stageName);
+    if (!target) return { ok: false, error: `"${stageName}" is not a stage on this pipeline.` };
+
+    /**
+     * Already there? Then nothing happened, and nothing should follow.
+     *
+     * This is the guard that makes stage triggers safe without an idempotency
+     * table. A move is an event; setting a lead to the stage they are already
+     * in is not one, so a double-click or a retried request does not start a
+     * second follow-up. Entering a stage again *later* — Contacted, No Show,
+     * Contacted — is a real event and does fire, which is the behaviour the
+     * build library specifically complains about not having (WFB-GOT-003: an
+     * old tag left on means the workflow can never fire again).
+     */
+    if (opportunity.stage_id === target.id) return { ok: true, started: [] };
+
+    await db.update('opportunities', opportunityId, { stage_id: target.id });
+
+    // What moved, and when. The activity log is what makes a board answer
+    // "how long has this been sitting here" later on.
+    await db.insert('activities', {
+      contact_id: opportunity.contact_id,
+      kind: 'stage_change',
+      body: `Moved to ${target.name}`,
+      meta: { opportunity_id: opportunityId, stage: target.name },
+    });
+
+    const started = await fireStageTriggers(db, target.name, opportunity.contact_id);
+    return { ok: true, started };
+  });
+}
+
+/**
+ * The downline roster the build created.
+ *
+ * `team.enable` has always written these rows and nothing ever read them, so a
+ * team leader whose diagnosed problem was "contract levels and CE tracked by
+ * memory" got a table in Postgres and no way to look at it.
+ *
+ * Sorted by who needs attention rather than by name: an overdue CE is somebody
+ * who cannot write business today, and a roster that buries that under
+ * alphabetical order is a list rather than an answer.
+ */
+export interface TeamMember {
+  id: string;
+  name: string;
+  contractLevel: string | null;
+  overridePoints: number | null;
+  statesLicensed: string[];
+  ceDueOn: string | null;
+  /** Computed by a database trigger from the due date, never written by hand. */
+  ceStatus: 'current' | 'due_soon' | 'overdue' | 'unknown';
+  chargebackExposureUsd: number;
+  status: 'active' | 'inactive' | 'onboarding';
+}
+
+const CE_ORDER = { overdue: 0, due_soon: 1, unknown: 2, current: 3 } as const;
+
+export async function teamFor(orgId: string): Promise<TeamMember[] | null> {
+  return withOrg(orgId, async (db) => {
+    const rows = await db.selectMany<{
+      id: string;
+      name: string;
+      contract_level: string | null;
+      override_points: number | null;
+      states_licensed: string[] | null;
+      ce_due_on: string | null;
+      ce_status: TeamMember['ceStatus'];
+      chargeback_exposure_usd: number | string | null;
+      status: TeamMember['status'];
+    }>('team_members', {});
+
+    // Null, not empty: nothing built means no roster, which is different from
+    // a roster with nobody on it yet.
+    if (!rows.length) {
+      const enabled = await db.selectOne('team_members', {});
+      if (!enabled) return null;
+    }
+
+    return rows
+      .map((r) => ({
+        id: r.id,
+        name: r.name,
+        contractLevel: r.contract_level,
+        overridePoints: r.override_points === null ? null : Number(r.override_points),
+        statesLicensed: r.states_licensed ?? [],
+        ceDueOn: r.ce_due_on,
+        ceStatus: r.ce_status,
+        chargebackExposureUsd: Number(r.chargeback_exposure_usd ?? 0),
+        status: r.status,
+      }))
+      .sort(
+        (a, b) =>
+          CE_ORDER[a.ceStatus] - CE_ORDER[b.ceStatus] ||
+          b.chargebackExposureUsd - a.chargebackExposureUsd ||
+          a.name.localeCompare(b.name),
+      );
+  });
+}
+
+/**
+ * The dashboard the build created, with its numbers worked out.
+ *
+ * The arithmetic is not done here and is not done by a model: `computeSignals`
+ * in @monabright/shared does it and is unit tested. This reads the saved
+ * question — which signals, against which targets — and hands it the snapshots.
+ *
+ * A dashboard with no snapshots yet is not an error. It is a dashboard on its
+ * first day, and saying "nothing recorded yet" is more honest than an empty
+ * chart that looks like zero.
+ */
+export interface DashboardView {
+  name: string;
+  source: 'manual' | 'wfg';
+  metrics: string[];
+  signals: ReturnType<typeof computeSignals>;
+  targets: { key: string; label: string; target: number; deadline: string | null }[];
+  snapshotCount: number;
+}
+
+export async function dashboardFor(orgId: string): Promise<DashboardView | null> {
+  return withOrg(orgId, async (db) => {
+    const dashboard = await db.selectOne<{
+      name: string;
+      source: 'manual' | 'wfg';
+      metrics: string[] | null;
+    }>('dashboards', {});
+    if (!dashboard) return null;
+
+    const targetRows = await db.selectMany<{
+      key: string;
+      label: string;
+      target: number | string;
+      deadline: string | null;
+    }>('targets', {});
+
+    const snapshots = await db.selectMany<{ metrics: Record<string, number>; taken_at: string }>(
+      'snapshots',
+      {},
+    );
+
+    const targets = targetRows.map((t) => ({
+      key: t.key,
+      label: t.label,
+      target: Number(t.target),
+      deadline: t.deadline,
+    }));
+
+    return {
+      name: dashboard.name,
+      source: dashboard.source,
+      metrics: dashboard.metrics ?? [],
+      signals: computeSignals(
+        snapshots.map((s) => ({ metrics: s.metrics, takenAt: new Date(s.taken_at) })) as never,
+        targets as never,
+      ),
+      targets,
+      snapshotCount: snapshots.length,
+    };
+  });
+}
+
+interface StageTriggerRow {
+  id: string;
+  name: string;
+  sequence_id: string;
+}
+
+/**
+ * Starts whatever this stage is supposed to start.
+ *
+ * Fired inline rather than by a sweep, because unlike a date this event has a
+ * moment: the lead moved, now. A sweep would mean a lead marked as a no-show
+ * at 09:00 getting their recovery message whenever the next tick came round,
+ * and the whole value of that pattern is that it arrives while the missed
+ * appointment is still fresh.
+ *
+ * It never throws into the caller. A trigger that cannot start is worth
+ * recording and worth not turning into a failed drag-and-drop on somebody's
+ * board — the move itself is already committed and is the thing the owner
+ * asked for.
+ */
+async function fireStageTriggers(
+  db: OrgDb,
+  stageName: string,
+  contactId: string,
+): Promise<string[]> {
+  const started: string[] = [];
+  try {
+    const triggers = await db.selectMany<StageTriggerRow>('triggers', {
+      kind: 'stage_change',
+      on_stage: stageName,
+      active: true,
+    });
+
+    for (const trigger of triggers) {
+      try {
+        await db.insert('trigger_fires', {
+          trigger_id: trigger.id,
+          contact_id: contactId,
+          // The stage is the occurrence. Re-entering it later is a different
+          // event and the unique index must not stand in the way, so the
+          // timestamp is part of what makes this row distinct.
+          occurrence: `${stageName}:${Date.now()}`,
+        });
+        await startSequence(db, trigger.sequence_id, contactId);
+        started.push(trigger.name);
+      } catch (err) {
+        await db.insert('activities', {
+          contact_id: contactId,
+          kind: 'trigger_failed',
+          body: `"${trigger.name}" did not start`,
+          meta: { error: err instanceof Error ? err.message : String(err) },
+        });
+      }
+    }
+  } catch (err) {
+    // Reading the triggers failed. The move still happened.
+    await db.insert('activities', {
+      contact_id: contactId,
+      kind: 'trigger_failed',
+      body: 'Could not check what this stage should start',
+      meta: { error: err instanceof Error ? err.message : String(err) },
+    });
+  }
+  return started;
+}
+
+/**
+ * Puts a contact at the start of a sequence, or restarts a finished one.
+ *
+ * Mirrors the date sweep's rule and for the same reason: `enrollments` is
+ * unique on (sequence_id, contact_id), so a contact who has been through this
+ * sequence before cannot simply be inserted again. A finished enrolment is
+ * restarted; an ACTIVE one is left alone, because they are already being
+ * followed up and starting over would re-send what they got last week.
+ */
+async function startSequence(db: OrgDb, sequenceId: string, contactId: string): Promise<void> {
+  const existing = await db.selectOne<{ id: string; status: string }>('enrollments', {
+    sequence_id: sequenceId,
+    contact_id: contactId,
+  });
+
+  if (!existing) {
+    await db.insert('enrollments', {
+      sequence_id: sequenceId,
+      contact_id: contactId,
+      step_index: 0,
+      next_run_at: new Date().toISOString(),
+      status: 'active',
+    });
+    return;
+  }
+
+  if (existing.status === 'active') return;
+
+  await db.update('enrollments', existing.id, {
+    step_index: 0,
+    next_run_at: new Date().toISOString(),
+    status: 'active',
+  });
+}

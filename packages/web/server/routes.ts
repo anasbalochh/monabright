@@ -1,0 +1,545 @@
+import {
+  Diagnosis,
+  PainPoint,
+  Requested,
+  fieldsNeedingConfirmation,
+  remedyLines,
+} from '@monabright/shared';
+import { randomUUID } from 'node:crypto';
+import { createSession, getSession, type Board, type Lead, type Session } from './sessions.js';
+import { GREETING, scriptedTurn } from './coach-scripted.js';
+import { demoApply, planWithPreview } from './demo-build.js';
+import { liveApply, livePlan, liveReady, liveTurn, syncLiveOrg } from './coach-live.js';
+import { placeCall, voiceCompletion, voiceReady, voiceWebhook } from './voice.js';
+import { endWebCall, grantWebCall, voiceWebReady, webCompletion, webWebhook } from './voice-web.js';
+import { publishForm, renderForm, renderPublicForm, sessionForFormKey, submitLead } from './capture.js';
+import { publicFormByKey, submitPublicLead } from './public-form.js';
+import { renderPolicy, renderPublishedPolicy } from './policy.js';
+import { runSequences, sweepOrgTriggers } from './runner-endpoint.js';
+import { addLead, boardFor, dashboardFor, moveLead, teamFor } from './crm.js';
+import { authReady, identify, requires, signIn, signUp } from './auth.js';
+
+/**
+ * The API.
+ *
+ * Small on purpose. The browser holds no state the server does not, and it
+ * never talks to a model, a carrier or a database — the same chokepoints that
+ * hold everywhere else in this repo hold here.
+ */
+
+export interface Reply {
+  status: number;
+  body?: unknown;
+  /** Raw body. Used by the voice channel, which must answer with SSE. */
+  text?: string;
+  /** A body written as it is produced. Browser voice only — see voice-web.ts. */
+  stream?(write: (chunk: string) => void): Promise<void>;
+  headers?: Record<string, string>;
+}
+
+const ok = (body: unknown): Reply => ({ status: 200, body });
+const bad = (message: string, status = 400): Reply => ({ status, body: { error: message } });
+
+export async function handle(
+  method: string,
+  path: string,
+  body: any,
+  headers: Record<string, unknown> = {},
+): Promise<Reply | null> {
+  if (path === '/api/health' && method === 'GET') {
+    const live = liveReady();
+    const voice = voiceReady();
+    return ok({
+      mode: live.ok ? 'live' : 'demo',
+      liveAvailable: live.ok,
+      missingEnv: live.missing,
+      voiceAvailable: voice.ok,
+      voiceMissingEnv: voice.missing,
+      // Browser voice is a separate capability from the phone channel: it
+      // needs a public key and a reachable URL, not a phone number.
+      vapiWebAvailable: voiceWebReady().ok,
+      vapiWebMissingEnv: voiceWebReady().missing,
+      authAvailable: authReady().ok,
+      authMissingEnv: authReady().missing,
+    });
+  }
+
+  // ---------------------------------------------------------------- auth
+  if (path === '/api/auth/signup' && method === 'POST') {
+    const result = await signUp(
+      String(body?.email ?? '').trim(),
+      String(body?.password ?? ''),
+      String(body?.businessName ?? ''),
+    );
+    return result.ok ? ok(result) : bad(result.error ?? 'Could not sign up.');
+  }
+
+  if (path === '/api/auth/signin' && method === 'POST') {
+    const result = await signIn(String(body?.email ?? '').trim(), String(body?.password ?? ''));
+    // 401, not 400: the credentials were understood and rejected.
+    return result.ok ? ok(result) : { status: 401, body: { error: result.error } };
+  }
+
+  if (path === '/api/auth/me' && method === 'GET') {
+    const identity = await identify(
+      typeof headers['authorization'] === 'string' ? headers['authorization'].slice(7).trim() : '',
+    );
+    return identity
+      ? ok({ ok: true, identity })
+      : { status: 401, body: { error: 'Sign in to continue.' } };
+  }
+
+  /**
+   * The sequence runner, poked from outside.
+   *
+   * The runner lives in Node because sendSms is the single chokepoint every
+   * message passes through, and that must not be duplicated into a second
+   * runtime. So the scheduler — pg_cron, an edge function, a cron container —
+   * does not send anything itself. It calls this.
+   */
+  if (path === '/api/internal/run-sequences' && method === 'POST') {
+    const expected = process.env.INTERNAL_SECRET;
+    if (!expected || headers['x-internal-secret'] !== expected) {
+      return { status: 401, body: { error: 'Bad or missing x-internal-secret' } };
+    }
+    return ok(await runSequences(String(body?.orgId ?? '')));
+  }
+
+  /**
+   * The date sweep, poked from outside.
+   *
+   * Its own endpoint rather than a flag on the one above, because the two run
+   * on different clocks: a sequence tick is minute-by-minute, a date sweep is
+   * asking whether anyone's date came round and that changes once a day.
+   *
+   * Same authorisation, and the same division of labour — this decides that a
+   * follow-up is owed, and every message it leads to still leaves through
+   * sendSms.
+   */
+  if (path === '/api/internal/sweep-triggers' && method === 'POST') {
+    const expected = process.env.INTERNAL_SECRET;
+    if (!expected || headers['x-internal-secret'] !== expected) {
+      return { status: 401, body: { error: 'Bad or missing x-internal-secret' } };
+    }
+    return ok(await sweepOrgTriggers(String(body?.orgId ?? '')));
+  }
+
+  /**
+   * The hosted lead capture form.
+   *
+   * Public on purpose — a lead capture form behind a login captures nothing.
+   * It serves HTML rather than JSON, which is why Reply carries a raw body.
+   */
+  const html = (text: string, status = 200): Reply => ({
+    status,
+    text,
+    headers: { 'content-type': 'text/html; charset=utf-8' },
+  });
+
+  /**
+   * The form itself.
+   *
+   * The database first, then the session. That order matters: a built form's
+   * address is meant to outlive the conversation that produced it — it goes on
+   * a business card — and it used to resolve only against an in-memory map, so
+   * a client's link died when their session expired.
+   *
+   * The session lookup stays for demo mode, which has no database by design.
+   */
+  const formPage = /^\/f\/([a-z0-9]{4,32})$/.exec(path);
+  if (formPage && method === 'GET') {
+    const published = await publicFormByKey(formPage[1]!);
+    if (published) return html(renderPublicForm(published));
+
+    const page = renderForm(formPage[1]!);
+    return page ? html(page) : html('This form is no longer available.', 404);
+  }
+
+  /**
+   * The Privacy Policy and Terms the build published.
+   *
+   * Public, and deliberately on the same key as the form: A2P registration asks
+   * for one reachable policy URL, and a carrier reviewing the campaign follows
+   * the link from the opt-in page to check the wording matches.
+   */
+  const policyPage = /^\/f\/([a-z0-9]{4,32})\/(privacy|terms)$/.exec(path);
+  if (policyPage && method === 'GET') {
+    const which = policyPage[2] as 'privacy' | 'terms';
+
+    // Database first, for the same reason as the form: a carrier follows this
+    // link weeks after the conversation that produced it, and a page that only
+    // existed while a session did would be a dead link on a live campaign.
+    const published = await publicFormByKey(policyPage[1]!);
+    if (published) return html(renderPublishedPolicy(published, which));
+
+    const session = sessionForFormKey(policyPage[1]!);
+    if (!session) return html('This page is no longer available.', 404);
+    return html(renderPolicy(session, which, policyPage[1]!).html);
+  }
+
+  const formPost = /^\/api\/f\/([a-z0-9]{4,32})$/.exec(path);
+  if (formPost && method === 'POST') {
+    const meta = {
+      ip: typeof headers['x-forwarded-for'] === 'string' ? headers['x-forwarded-for'].split(',')[0]!.trim() : undefined,
+      userAgent: typeof headers['user-agent'] === 'string' ? headers['user-agent'] : undefined,
+    };
+
+    // A published form takes its submissions straight to the database. The
+    // session path below is demo mode, which has none.
+    const published = await publicFormByKey(formPost[1]!);
+    if (published) {
+      const taken = await submitPublicLead(published, (body ?? {}) as Record<string, unknown>, meta);
+      return taken.ok ? ok({ ok: true }) : bad(taken.error ?? 'Could not accept that.');
+    }
+
+    const result = await submitLead(formPost[1]!, (body ?? {}) as Record<string, unknown>, meta);
+    if (!result.ok) return bad(result.error ?? 'Could not accept that.');
+    return ok({ ok: true });
+  }
+
+  /**
+   * The phone channel.
+   *
+   * Vapi calls in here as a custom LLM, so a spoken turn takes the same path
+   * as a typed one. These routes carry their own shared-secret check inside
+   * voice.js rather than relying on being unreachable.
+   */
+  if (path === '/api/voice/chat/completions' && method === 'POST') {
+    return voiceCompletion(body, headers);
+  }
+  if (path === '/api/voice/webhook' && method === 'POST') {
+    return voiceWebhook(body, headers);
+  }
+  /**
+   * The browser channel.
+   *
+   * Three routes, and the middle one is the interesting one: it is the same
+   * custom-LLM contract as the phone channel, but authorised by a token in the
+   * path instead of a shared secret in a header — because this assistant is
+   * handed to a browser and must not contain a secret. See voice-web.ts.
+   */
+  const grantCall = /^\/api\/voice\/web\/([0-9a-f-]{36})\/grant$/.exec(path);
+  if (grantCall && method === 'POST') {
+    const result = await grantWebCall(grantCall[1]!);
+    return result.ok ? ok(result.grant) : bad(result.error, result.status);
+  }
+
+  const webTurn = /^\/api\/voice\/s\/([0-9a-f]{48})\/chat\/completions$/.exec(path);
+  if (webTurn && method === 'POST') {
+    return webCompletion(webTurn[1]!, body);
+  }
+
+  // Vapi's own account of how the call ended. Same token, same scope.
+  const webReport = /^\/api\/voice\/s\/([0-9a-f]{48})\/webhook$/.exec(path);
+  if (webReport && method === 'POST') {
+    return webWebhook(webReport[1]!, body);
+  }
+
+  const endCall = /^\/api\/voice\/web\/([0-9a-f-]{36})\/end$/.exec(path);
+  if (endCall && method === 'POST') {
+    return ok(await endWebCall(endCall[1]!, Number(body?.seconds ?? 0)));
+  }
+
+  if (path === '/api/voice/call' && method === 'POST') {
+    const number = String(body?.phoneNumber ?? '').trim();
+    if (!/^\+[1-9]\d{7,14}$/.test(number)) {
+      return bad('phoneNumber must be in E.164 form, e.g. +15551234567');
+    }
+    return ok(await placeCall(number));
+  }
+
+  if (path === '/api/sessions' && method === 'POST') {
+    const live = liveReady();
+    const wanted = body?.mode === 'live' || body?.mode === 'demo' ? body.mode : null;
+    if (wanted === 'live' && !live.ok) {
+      return bad(`Live mode needs ${live.missing.join(', ')} in .env.local`, 409);
+    }
+    const mode = wanted ?? (live.ok ? 'live' : 'demo');
+    const session = createSession(mode, body?.channel === 'voice' ? 'voice' : 'text');
+
+    if (mode === 'demo') {
+      session.history.push({ role: 'assistant', content: GREETING, at: Date.now() });
+    } else {
+      const { reply, runId } = await liveTurn(session, session.draft);
+      session.history.push({ role: 'assistant', content: reply, at: Date.now() });
+      session.runIds.push(runId);
+    }
+    return ok(view(session));
+  }
+
+  const match = /^\/api\/sessions\/([0-9a-f-]{36})(\/[a-z]+)?$/.exec(path);
+  if (!match) return null;
+
+  const session = getSession(match[1]!);
+  if (!session) return bad('That conversation has expired. Start a new one.', 404);
+  const action = match[2] ?? '';
+
+  if (action === '' && method === 'GET') return ok(view(session));
+
+  if (action === '/turn' && method === 'POST') {
+    const message = String(body?.message ?? '').trim();
+    if (!message) return bad('Say something first.');
+    session.history.push({ role: 'user', content: message, at: Date.now() });
+
+    if (session.mode === 'demo') {
+      const turn = scriptedTurn(session.scriptStep, session.scriptAttempt, message, session.draft);
+      session.scriptStep = turn.nextStep;
+      session.scriptAttempt = turn.nextAttempt;
+      session.history.push({ role: 'assistant', content: turn.reply, at: Date.now() });
+    } else {
+      const { reply, runId } = await liveTurn(session, session.draft);
+      session.history.push({ role: 'assistant', content: reply, at: Date.now() });
+      session.runIds.push(runId);
+    }
+    return ok(view(session));
+  }
+
+  /**
+   * Approving the Diagnosis.
+   *
+   * The owner's corrections are the version that counts. What comes back from
+   * the browser is parsed by the real schema, not merged blindly, so a bad
+   * edit is a validation error on the screen rather than a build on a guess.
+   */
+  if (action === '/diagnosis' && method === 'POST') {
+    const parsed = Diagnosis.safeParse(body?.diagnosis);
+    if (!parsed.success) {
+      return ok({
+        ok: false,
+        problems: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
+      });
+    }
+    session.approved = parsed.data;
+    // entityType decides the SMS ceiling sequence.create enforces, so the org
+    // has to carry the tier before /plan runs — not after the build.
+    if (session.mode === 'live') await syncLiveOrg(session, parsed.data);
+    session.stage = 'diagnosed';
+    return ok({ ok: true, ...view(session) });
+  }
+
+  if (action === '/plan' && method === 'POST') {
+    if (!session.approved) return bad('Approve the summary first.');
+    const result =
+      session.mode === 'demo'
+        ? planWithPreview(session.approved)
+        : await livePlan(session, session.approved);
+
+    if (!result.ok || !result.plan) {
+      return ok({ ok: false, errors: result.errors ?? ['The builder did not produce a valid plan'] });
+    }
+    session.plan = { plan: result.plan, lines: result.lines };
+    session.stage = 'planned';
+    return ok({ ok: true, ...view(session) });
+  }
+
+  if (action === '/build' && method === 'POST') {
+    // Only guarded when auth is configured. Before that there is no identity
+    // to check, and refusing everything would make the demo unusable — but a
+    // configured deployment must not let a viewer rebuild the CRM.
+    if (authReady().ok) {
+      const allowed = await requires(headers, 'build');
+      if (!allowed.ok) return { status: allowed.status, body: { error: allowed.error } };
+    }
+    if (!session.plan || !session.approved) return bad('Approve the plan first.');
+    const tier =
+      session.approved.business.entityType === 'sole_proprietor' ? 'sole_proprietor' : 'standard';
+
+    const result =
+      session.mode === 'demo'
+        ? await demoApply(session.orgId, tier, session.plan.plan, session.approved.business)
+        : await liveApply(session, session.plan.plan);
+
+    session.built = result;
+    if (result.ok) {
+      session.stage = 'built';
+      // The build made a pipeline; the board is that pipeline with something
+      // in it. Without this the owner's last screen is a count of rows, which
+      // is a receipt rather than a CRM.
+      session.board = boardFrom(session);
+      // And it made a form. Publishing it here is what turns "a form was
+      // created" into a URL a real lead can actually arrive through.
+      publishForm(session);
+    }
+    return ok({ ok: result.ok, ...view(session), built: result });
+  }
+
+  /**
+   * The board.
+   *
+   * In live mode this reads the database the build wrote to. It used to be
+   * assembled from the plan's own arguments and held in memory, seeded with
+   * two invented leads — so a build created pipelines and stages in Postgres
+   * that nothing ever read, under a screen that looked like a working CRM and
+   * emptied itself when the session expired.
+   *
+   * Demo mode keeps the in-memory board, because demo mode has no database by
+   * design. The shape returned is identical, so the screen does not know or
+   * care which it is looking at.
+   */
+  if (action === '/leads' && method === 'GET') {
+    if (session.mode === 'live') {
+      const board = await boardFor(session.orgId);
+      if (!board) return bad('Nothing is built yet.', 409);
+      return ok(board);
+    }
+    if (!session.board) return bad('Nothing is built yet.', 409);
+    return ok(session.board);
+  }
+
+  if (action === '/leads' && method === 'POST') {
+    const name = String(body?.name ?? '').trim();
+    const contact = String(body?.contact ?? '').trim();
+    if (!name) return bad('A lead needs a name.');
+
+    if (session.mode === 'live') {
+      // Two rows: the person, and their position in a pipeline. See crm.ts.
+      const added = await addLead(session.orgId, { name, contact, source: 'manual' });
+      if (!added.ok) return bad(added.error, added.error === 'Nothing is built yet.' ? 409 : 400);
+      const board = await boardFor(session.orgId);
+      return board ? ok(board) : bad('Nothing is built yet.', 409);
+    }
+
+    if (!session.board) return bad('Nothing is built yet.', 409);
+    const lead: Lead = {
+      id: randomUUID(),
+      name,
+      contact,
+      // New leads land in the first stage of the pipeline that was built.
+      stage: session.board.stages[0] ?? 'New',
+      sample: false,
+      createdAt: Date.now(),
+    };
+    session.board.leads.unshift(lead);
+    return ok(session.board);
+  }
+
+  /**
+   * The downline roster and the dashboard.
+   *
+   * Both were built into Postgres and read by nothing, which for a team leader
+   * meant their diagnosed problem — contract levels and CE tracked by memory —
+   * produced a table they could not look at.
+   *
+   * Live only. Demo mode has no database, and inventing a roster there would
+   * be showing a prospect data that does not exist.
+   */
+  if (action === '/team' && method === 'GET') {
+    if (session.mode !== 'live') return bad('Team tracking needs live mode.', 409);
+    const team = await teamFor(session.orgId);
+    return team ? ok({ members: team }) : bad('Team tracking is not set up.', 409);
+  }
+
+  if (action === '/dashboard' && method === 'GET') {
+    if (session.mode !== 'live') return bad('The dashboard needs live mode.', 409);
+    const view = await dashboardFor(session.orgId);
+    return view ? ok(view) : bad('No dashboard was built.', 409);
+  }
+
+  if (action === '/move' && method === 'POST') {
+    const to = String(body?.stage ?? '');
+    const leadId = String(body?.leadId ?? '');
+
+    if (session.mode === 'live') {
+      const moved = await moveLead(session.orgId, leadId, to);
+      if (!moved.ok) return bad(moved.error ?? 'Could not move that lead.', 400);
+      const board = await boardFor(session.orgId);
+      return board ? ok(board) : bad('Nothing is built yet.', 409);
+    }
+
+    if (!session.board) return bad('Nothing is built yet.', 409);
+    const lead = session.board.leads.find((l) => l.id === leadId);
+    if (!lead) return bad('No such lead.', 404);
+    if (!session.board.stages.includes(to)) return bad('That stage is not on this board.');
+    lead.stage = to;
+    return ok(session.board);
+  }
+
+  return null;
+}
+
+/**
+ * The board a build produced.
+ *
+ * Stages are read back off the plan that actually ran, not written here — so
+ * the board is the pipeline the owner approved, whatever the Coach chose to
+ * call its stages.
+ */
+function boardFrom(session: Session): Board {
+  const created = session.plan?.plan.actions.find((a) => a.actionId === 'pipeline.create');
+  const input = (created?.input ?? {}) as { name?: string; stages?: string[] };
+  const stages = input.stages?.length ? input.stages : ['New', 'Contacted', 'Appointment set', 'Placed'];
+
+  return {
+    pipeline: input.name ?? 'New leads',
+    stages,
+    // Two seeded rows, clearly labelled, so the board shows its shape on the
+    // first visit instead of being an empty grid.
+    leads: [
+      {
+        id: randomUUID(),
+        name: 'Priya Patel',
+        contact: '(555) 012-8890',
+        stage: stages[1] ?? stages[0]!,
+        sample: true,
+        createdAt: Date.now(),
+      },
+      {
+        id: randomUUID(),
+        name: 'Jordan Smith',
+        contact: 'jordan@example.com',
+        stage: stages[0]!,
+        sample: true,
+        createdAt: Date.now(),
+      },
+    ],
+  };
+}
+
+/** What the browser is allowed to know about a session. */
+function view(session: Session) {
+  const check = session.draft.validate();
+  const draft = session.draft.get() as Record<string, unknown>;
+  const confidence = (draft.confidence ?? {}) as Record<string, string>;
+
+  /**
+   * The diagnosis and the build, side by side.
+   *
+   * This is the sentence the whole product is making — "you said this is what's
+   * wrong, so this is what I'm building" — so it is computed here and shown on
+   * screen rather than left implicit in a list of actions. Both halves come
+   * from the same Diagnosis, so it cannot flatter the build.
+   */
+  const pains = PainPoint.array().safeParse(draft.painPoints ?? []);
+  const wanted = Requested.safeParse(draft.requested ?? {});
+  const remedies =
+    pains.success && wanted.success ? remedyLines(pains.data, wanted.data) : [];
+
+  return {
+    id: session.id,
+    mode: session.mode,
+    stage: session.stage,
+    channel: session.channel,
+    history: session.history,
+    draft,
+    complete: check.ok,
+    missing: check.ok ? [] : check.problems,
+    // Anything the Coach was not sure about becomes a question on screen
+    // rather than a silently wrong build.
+    needsConfirmation: check.ok
+      ? fieldsNeedingConfirmation(check.value)
+      : Object.entries(confidence)
+          .filter(([, c]) => c !== 'high')
+          .map(([p]) => p)
+          .sort(),
+    // What is wrong, and what is being built for each thing that is wrong.
+    remedies,
+    approved: session.approved ?? null,
+    plan: session.plan?.lines ?? null,
+    built: session.built ?? null,
+    board: session.board ?? null,
+    // The public URL for the form the build produced, so the owner can send
+    // a real lead through it rather than take our word for it.
+    formUrl: session.capture ? `/f/${session.capture.key}` : null,
+    runIds: session.runIds,
+  };
+}
