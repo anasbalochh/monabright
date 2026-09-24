@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { handle } from '../packages/web/server/routes.js';
+import { handle } from './routes.js';
 
 /**
  * The whole server, as one serverless function.

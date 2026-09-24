@@ -32,7 +32,7 @@ for (const name of ['.env.local', '.env']) {
 const out = resolve(root, 'node_modules', '.cache-vercel-fn.mjs');
 
 await build({
-  entryPoints: [join(root, 'api/[...path].ts')],
+  entryPoints: [join(root, 'packages/web/server/serverless.ts')],
   bundle: true,
   platform: 'node',
   format: 'esm',

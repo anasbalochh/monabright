@@ -15,7 +15,7 @@
     "test:isolation": "supabase test db",
     "db:reset": "supabase db reset",
     "db:push": "supabase db push",
-    "web:build": "npm run build -w @monabright/web",
+    "web:build": "npm run build -w @monabright/web && npm run build:function",
     "db:link": "supabase link --project-ref pkqmtmtycnoiczphphxp",
     "lint": "eslint .",
     "eval": "node evals/run.mjs",
@@ -24,7 +24,8 @@
     "eval:executor": "tsx evals/executor-live.mts",
     "mutate": "node evals/mutate.mjs",
     "verify:vercel": "node scripts/verify-vercel.mjs",
-    "try:bundle": "node scripts/run-bundle.mjs ."
+    "try:bundle": "node scripts/run-bundle.mjs .",
+    "build:function": "node scripts/build-function.mjs"
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "^0.65.0",
