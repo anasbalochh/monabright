@@ -15,7 +15,7 @@ import { endWebCall, grantWebCall, voiceWebReady, webCompletion, webWebhook } fr
 import { publishForm, renderForm, renderPublicForm, sessionForFormKey, submitLead } from './capture.js';
 import { publicFormByKey, submitPublicLead } from './public-form.js';
 import { renderPolicy, renderPublishedPolicy } from './policy.js';
-import { runSequences, sweepOrgTriggers } from './runner-endpoint.js';
+import { runSequences, sweepOrgAppointments, sweepOrgTriggers } from './runner-endpoint.js';
 import {
   addLead,
   boardFor,
@@ -136,6 +136,23 @@ export async function handle(
       return { status: 401, body: { error: 'Bad or missing x-internal-secret' } };
     }
     return ok(await sweepOrgTriggers(String(body?.orgId ?? '')));
+  }
+
+  /**
+   * Appointment reminders that have come due.
+   *
+   * The third clock. Same authorisation as the other two, and the same
+   * division of labour: this decides a reminder is owed, and the message
+   * still leaves through sendSms under every check that applies to any other
+   * text — including consent for the transactional kind, which is what stops
+   * a reminder going to somebody who only agreed to marketing.
+   */
+  if (path === '/api/internal/sweep-appointments' && method === 'POST') {
+    const expected = process.env.INTERNAL_SECRET;
+    if (!expected || headers['x-internal-secret'] !== expected) {
+      return { status: 401, body: { error: 'Bad or missing x-internal-secret' } };
+    }
+    return ok(await sweepOrgAppointments(String(body?.orgId ?? '')));
   }
 
   /**

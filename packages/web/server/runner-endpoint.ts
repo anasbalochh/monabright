@@ -1,4 +1,12 @@
-import { messageProvider, sweepTriggers, tickOrg, type SweepResult, type TickResult } from '@monabright/messaging';
+import {
+  messageProvider,
+  sweepAppointments,
+  sweepTriggers,
+  tickOrg,
+  type AppointmentSweepResult,
+  type SweepResult,
+  type TickResult,
+} from '@monabright/messaging';
 import { liveReady } from './coach-live.js';
 
 /**
@@ -74,5 +82,38 @@ export async function sweepOrgTriggers(orgId: string): Promise<SweepSummary> {
   }
 
   const result = await sweepTriggers(orgId);
+  return { ok: true, orgId, ...result };
+}
+
+/**
+ * Appointment reminders, as something the outside world can poke.
+ *
+ * This was the hole: bookAppointment wrote reminder rows, the sweep knew how
+ * to send them, and nothing ever called the sweep. Every reminder this product
+ * has ever laid out would have sat in the table until its meeting passed and
+ * then been swept away as stale — a confirmation the client was promised and
+ * never received.
+ *
+ * A third cadence, because it answers a third question. The runner asks "is
+ * the next step of this enrolment owed" (minutes). The date sweep asks "has
+ * someone's date come round" (daily). This asks "is it two hours before
+ * somebody's meeting", and two hours before is a moment that has to be
+ * noticed within a few minutes of arriving — so this one runs often, like the
+ * runner, and not daily, like the date sweep.
+ */
+export interface AppointmentSummary extends Partial<AppointmentSweepResult> {
+  ok: boolean;
+  orgId?: string;
+  skipped?: string;
+}
+
+export async function sweepOrgAppointments(orgId: string): Promise<AppointmentSummary> {
+  if (!orgId) return { ok: false, skipped: 'no orgId given' };
+
+  if (!liveReady().ok) {
+    return { ok: false, orgId, skipped: 'live mode is not configured' };
+  }
+
+  const result = await sweepAppointments(orgId, { provider: messageProvider() });
   return { ok: true, orgId, ...result };
 }

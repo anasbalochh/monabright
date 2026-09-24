@@ -342,3 +342,53 @@ describe('the sweep only texts people whose meeting is still going ahead', () =>
     expect(reminders).toHaveLength(0);
   });
 });
+
+describe('a meeting cannot be booked into the past', () => {
+  it('because every reminder would be due at once', async () => {
+    /**
+     * Without this, booking yesterday's call writes a reminder schedule that
+     * is entirely overdue — and the next sweep fires the lot at somebody
+     * whose meeting has been and gone. Checked before the database is touched,
+     * so no db is needed here.
+     */
+    const { bookAppointment } = await import('../packages/web/server/appointments.js');
+    const past = await bookAppointment('org-1', {
+      contactId: 'c1',
+      startsAt: new Date(Date.now() - 3600_000),
+    });
+    expect(past.ok).toBe(false);
+    expect(past.ok === false && past.error).toMatch(/already passed/);
+  });
+
+  it('and not from a time it cannot read', async () => {
+    const { bookAppointment } = await import('../packages/web/server/appointments.js');
+    const nonsense = await bookAppointment('org-1', { contactId: 'c1', startsAt: 'next Tuesdayish' });
+    expect(nonsense.ok).toBe(false);
+  });
+});
+
+describe('the reminder sweep can be reached from outside', () => {
+  /**
+   * The hole this closes: the sweep existed and nothing called it. Every
+   * reminder would have sat in the table until its meeting passed and then
+   * been swept away as stale — a confirmation the client was promised and
+   * never got. A cron job needs a door, and this is it.
+   */
+  const call = async (method: string, path: string, body?: unknown, headers = {}) => {
+    const { handle } = await import('../packages/web/server/routes.js');
+    const reply = await handle(method, path, body ?? null, headers);
+    if (!reply) throw new Error(`no route for ${method} ${path}`);
+    return reply;
+  };
+
+  it('refuses without the internal secret, like the other two sweeps', async () => {
+    const reply = await call('POST', '/api/internal/sweep-appointments', { orgId: 'x' });
+    expect(reply.status).toBe(401);
+  });
+
+  it('and the route exists rather than falling through to a 404', async () => {
+    const reply = await call('POST', '/api/internal/sweep-appointments', {}, { 'x-internal-secret': 'nope' });
+    expect(reply.status).toBe(401);
+    expect((reply.body as { error: string }).error).toMatch(/internal-secret/i);
+  });
+});
