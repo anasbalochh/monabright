@@ -204,6 +204,10 @@ export function App() {
         <Leads
           board={session.board}
           busy={busy}
+          // Live only: the schedule is read from the database, and demo mode
+          // has none. Undefined here hides the tab rather than showing one
+          // that would explain itself with an error.
+          sessionId={session.mode === 'live' ? session.id : undefined}
           onAdd={addLead}
           onMove={moveLead}
           onBack={() => setScreen('plan')}

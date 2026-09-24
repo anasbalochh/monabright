@@ -16,7 +16,7 @@ import { publishForm, renderForm, renderPublicForm, sessionForFormKey, submitLea
 import { publicFormByKey, submitPublicLead } from './public-form.js';
 import { renderPolicy, renderPublishedPolicy } from './policy.js';
 import { runSequences, sweepOrgTriggers } from './runner-endpoint.js';
-import { addLead, boardFor, dashboardFor, moveLead, teamFor } from './crm.js';
+import { addLead, boardFor, dashboardFor, moveLead, scheduleFor, teamFor } from './crm.js';
 import { authReady, identify, requires, signIn, signUp } from './auth.js';
 
 /**
@@ -427,6 +427,20 @@ export async function handle(
     if (session.mode !== 'live') return bad('Team tracking needs live mode.', 409);
     const team = await teamFor(session.orgId);
     return team ? ok({ members: team }) : bad('Team tracking is not set up.', 409);
+  }
+
+  /**
+   * The sends that come round, and who each one reaches.
+   *
+   * Read live rather than off the plan, for the reason the board is: the
+   * number that matters is how many people are in the group TODAY, and that
+   * changes every time somebody becomes a client. A recurring send is also
+   * the one piece of provisioning whose mistake is invisible until the day it
+   * fires, so it is worth a screen before then.
+   */
+  if (action === '/schedule' && method === 'GET') {
+    if (session.mode !== 'live') return bad('The schedule needs live mode.', 409);
+    return ok(await scheduleFor(session.orgId));
   }
 
   if (action === '/dashboard' && method === 'GET') {

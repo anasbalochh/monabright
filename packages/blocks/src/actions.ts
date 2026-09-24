@@ -572,7 +572,22 @@ export const triggerCreate = defineAction({
      * because it ignores the year and collapsing the two is how that bug
      * comes back.
      */
-    kind: z.enum(['date_field', 'birthday', 'stage_change']),
+    kind: z.enum([
+      'date_field',
+      'birthday',
+      'stage_change',
+      /**
+       * Two kinds that ask the calendar rather than the contact.
+       *
+       * A yearly send lands on a fixed date — the holiday text, the annual
+       * review nudge. A weekly one lands on a weekday — the training night
+       * reminder. Neither reads anything off a contact record, which is why
+       * they take a segment: without one they go to everybody, including the
+       * downline.
+       */
+      'recurring_yearly',
+      'recurring_weekly',
+    ]),
     /** The contact field holding the date. Date kinds only. */
     sourceField: z
       .string()
@@ -594,23 +609,51 @@ export const triggerCreate = defineAction({
      * discovered by nothing happening.
      */
     offsetDays: z.number().int().min(-365).max(365).default(0),
+    /** The month it lands on, 1–12. `recurring_yearly` only. */
+    onMonth: z.number().int().min(1).max(12).optional(),
+    /** The day of that month. `recurring_yearly` only. */
+    onDay: z.number().int().min(1).max(31).optional(),
+    /** The weekday it lands on, 0 = Sunday. `recurring_weekly` only. */
+    onWeekday: z.number().int().min(0).max(6).optional(),
+    /**
+     * Who it goes to, by the name a `segment.create` step gave it.
+     *
+     * Recurring kinds only, and left off deliberately means everybody. The
+     * build is expected to say — a holiday text to "everybody" in a business
+     * that recruits is a holiday text to your own agents.
+     */
+    segmentName: z.string().min(1).max(60).optional(),
     /** Which sequence starts. Named, because ids are assigned at build time. */
     sequenceName: z.string().min(1).max(80),
     timezone: z.string().min(3).max(64).default('America/New_York'),
   }),
-  preview: ({ name, kind, sourceField, onStage, offsetDays, sequenceName }) => {
+  preview: ({ name, kind, sourceField, onStage, offsetDays, sequenceName, onMonth, onDay, onWeekday, segmentName }) => {
     const field = (sourceField ?? 'date').replace(/_/g, ' ');
+    const months = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+    const days = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
     const when =
-      kind === 'stage_change'
-        ? `whenever you move someone to "${onStage}"`
-        : offsetDays === 0
-          ? kind === 'birthday'
-            ? 'on their birthday'
-            : `on the day their ${field} falls`
-          : offsetDays < 0
-            ? `${Math.abs(offsetDays)} days before their ${field}`
-            : `${offsetDays} days after their ${field}`;
-    return `Start "${sequenceName}" automatically ${when} — the "${name}" trigger.`;
+      kind === 'recurring_yearly'
+        ? `every ${months[(onMonth ?? 1) - 1]} ${onDay}`
+        : kind === 'recurring_weekly'
+          ? `every ${days[onWeekday ?? 0]}`
+          : kind === 'stage_change'
+            ? `whenever you move someone to "${onStage}"`
+            : offsetDays === 0
+              ? kind === 'birthday'
+                ? 'on their birthday'
+                : `on the day their ${field} falls`
+              : offsetDays < 0
+                ? `${Math.abs(offsetDays)} days before their ${field}`
+                : `${offsetDays} days after their ${field}`;
+    // Who it reaches only needs saying for the kinds that could reach
+    // everybody. A dated trigger is already about one person.
+    const who =
+      kind === 'recurring_yearly' || kind === 'recurring_weekly'
+        ? segmentName
+          ? ` for everyone in "${segmentName}"`
+          : ' for every contact you have'
+        : '';
+    return `Start "${sequenceName}" automatically ${when}${who} — the "${name}" trigger.`;
   },
   async apply(ctx, input): Promise<Effect[]> {
     // Sequences are named in the plan and given ids at build time, so this
@@ -627,6 +670,8 @@ export const triggerCreate = defineAction({
           'of the sequences it does create.',
       );
     }
+
+    const recurring = input.kind === 'recurring_yearly' || input.kind === 'recurring_weekly';
 
     /**
      * Every kind needs its own input, and a missing one is a trigger that can
@@ -650,6 +695,38 @@ export const triggerCreate = defineAction({
             `${stages.map((s) => s.name).join(', ') || '(none — build a pipeline first)'}.`,
         );
       }
+    } else if (input.kind === 'recurring_yearly') {
+      if (input.onMonth === undefined || input.onDay === undefined) {
+        throw new Error(
+          `The "${input.name}" trigger comes round every year but no date was given. ` +
+            'Say which month and day it lands on.',
+        );
+      }
+
+      /**
+       * A date that does not exist never arrives.
+       *
+       * 31 April and 30 February both pass the column checks — one is a month
+       * range, the other a day range, and neither knows about the other. A
+       * trigger set for 31 April would simply never fire, and the owner would
+       * find out a year later. 29 February is allowed: it is a real date, and
+       * in the three years between leap years the send does not land, which is
+       * what picking that date means.
+       */
+      const daysInMonth = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][input.onMonth - 1];
+      if (input.onDay > daysInMonth) {
+        throw new Error(
+          `The "${input.name}" trigger is set for ${input.onMonth}/${input.onDay}, which is not ` +
+            'a date on the calendar, so it would never fire.',
+        );
+      }
+    } else if (input.kind === 'recurring_weekly') {
+      if (input.onWeekday === undefined) {
+        throw new Error(
+          `The "${input.name}" trigger comes round every week but no day was given. ` +
+            'Say which day of the week it lands on (0 is Sunday).',
+        );
+      }
     } else if (!input.sourceField) {
       throw new Error(
         `The "${input.name}" trigger fires on a date but no field was named. Say which ` +
@@ -657,17 +734,187 @@ export const triggerCreate = defineAction({
       );
     }
 
+    /**
+     * A segment on a dated trigger would do nothing.
+     *
+     * The dated kinds ask the database which contacts have a date coming up,
+     * and that query knows nothing about segments — so an audience named here
+     * would be accepted, stored, and ignored. Refusing is the difference
+     * between a build that cannot express something and a build that lies
+     * about what it did.
+     */
+    let segmentId: string | null = null;
+    if (input.segmentName) {
+      if (!recurring) {
+        throw new Error(
+          `The "${input.name}" trigger names the group "${input.segmentName}", but a trigger ` +
+            'that fires off a date on the contact record is already about one person. Groups ' +
+            'are for the sends that come round on a calendar.',
+        );
+      }
+
+      // Named, because ids are assigned at build time — the same reasoning as
+      // the sequence above. A group that was never built is an audience of
+      // nobody, and a holiday send to nobody looks like the product is broken.
+      const segment = await ctx.db.selectOne<{ id: string }>('segments', {
+        name: input.segmentName,
+      });
+      if (!segment) {
+        const all = await ctx.db.selectMany<{ name: string }>('segments', {});
+        throw new Error(
+          `The "${input.name}" trigger sends to "${input.segmentName}", but no group by that ` +
+            `name was built. The groups are: ${all.map((s) => s.name).join(', ') || '(none)'}.`,
+        );
+      }
+      segmentId = segment.id;
+    }
+
     const row = await ctx.db.insert('triggers', {
       name: input.name,
       kind: input.kind,
       source_field: input.sourceField ?? null,
       on_stage: input.onStage ?? null,
+      on_month: input.onMonth ?? null,
+      on_day: input.onDay ?? null,
+      on_weekday: input.onWeekday ?? null,
+      segment_id: segmentId,
       offset_days: input.offsetDays,
       sequence_id: sequence.id,
       timezone: input.timezone,
       active: true,
     });
     return [{ entity: 'triggers', entityId: row.id }];
+  },
+});
+
+/**
+ * A named audience.
+ *
+ * The reason this exists is the holiday text. A recurring send with nobody
+ * named goes to every contact, and for a business that recruits, every contact
+ * includes the downline — so the owner's Christmas message to their clients
+ * also lands on the twenty agents underneath them. The build library says this
+ * outright in two separate patterns.
+ *
+ * A segment is stored as a filter rather than a list of people, because a list
+ * is right once. Somebody who becomes a client in November has to be in the
+ * December send without anyone remembering to add them.
+ */
+export const segmentCreate = defineAction({
+  id: 'segment.create',
+  description:
+    'Save a named group of contacts — "clients but not our own agents", "everyone who came ' +
+    'in through the website" — so a recurring send can be aimed at them instead of at the ' +
+    'whole list.',
+  // The filters name stages and custom fields, so both must be built first.
+  requires: ['pipeline.create', 'field.define'],
+  input: z.object({
+    name: z.string().min(1).max(60),
+    /** Currently at this pipeline stage, named exactly as the pipeline names it. */
+    stage: z.string().min(1).max(40).optional(),
+    /** contacts.source starts with this. "form:" catches every hosted form. */
+    source: z.string().min(1).max(60).optional(),
+    /** A field this build defined, equal to a value. */
+    custom: z
+      .object({
+        key: z.string().regex(/^[a-z][a-z0-9_]{1,38}$/, 'must be a lower_snake_case field key'),
+        equals: z.string().min(1).max(60),
+      })
+      .optional(),
+    /** The same, inverted — which is how "not our own agents" is said. */
+    notCustom: z
+      .object({
+        key: z.string().regex(/^[a-z][a-z0-9_]{1,38}$/, 'must be a lower_snake_case field key'),
+        equals: z.string().min(1).max(60),
+      })
+      .optional(),
+  }),
+  preview: ({ name, stage, source, custom, notCustom }) => {
+    const parts: string[] = [];
+    if (stage) parts.push(`are at "${stage}"`);
+    if (source) parts.push(`came from ${source}`);
+    if (custom) parts.push(`have ${custom.key.replace(/_/g, ' ')} = ${custom.equals}`);
+    if (notCustom) parts.push(`do NOT have ${notCustom.key.replace(/_/g, ' ')} = ${notCustom.equals}`);
+    return `Save a group called "${name}": contacts who ${parts.join(' and ')}.`;
+  },
+  async apply(ctx, input): Promise<Effect[]> {
+    const filters: Record<string, unknown> = {};
+    if (input.stage) filters.stage = input.stage;
+    if (input.source) filters.source = input.source;
+    if (input.custom) filters.custom = input.custom;
+    if (input.notCustom) filters.notCustom = input.notCustom;
+
+    /**
+     * A segment with no filters is every contact, which is the one thing a
+     * segment is for avoiding. If a send really is for everybody, the trigger
+     * names no segment at all — that path already exists and says so.
+     */
+    if (!Object.keys(filters).length) {
+      throw new Error(
+        `The "${input.name}" group says nothing about who is in it, so it would select every ` +
+          'contact. Give it at least one filter, or leave the segment off the trigger if the ' +
+          'send really is for the whole list.',
+      );
+    }
+
+    // A stage that does not exist selects nobody, and an empty audience on a
+    // holiday morning looks exactly like the product being broken. Checked
+    // against what was built, the same way a stage trigger is.
+    if (input.stage) {
+      const stages = await ctx.db.selectMany<{ name: string }>('stages', {});
+      if (!stages.some((s) => s.name === input.stage)) {
+        throw new Error(
+          `The "${input.name}" group is defined by the "${input.stage}" stage, which is not ` +
+            `on any pipeline this build created. The stages are: ` +
+            `${stages.map((s) => s.name).join(', ') || '(none — build a pipeline first)'}.`,
+        );
+      }
+    }
+
+    // Same for a custom field. A filter on a field nobody ever fills in
+    // matches nothing, forever, quietly.
+    const keys = [input.custom?.key, input.notCustom?.key].filter(Boolean) as string[];
+    if (keys.length) {
+      const fields = await ctx.db.selectMany<{ key: string }>('custom_fields', {});
+      const known = new Set(fields.map((f) => f.key));
+      const unknown = keys.filter((k) => !known.has(k));
+      if (unknown.length) {
+        throw new Error(
+          `The "${input.name}" group filters on ${unknown.join(' and ')}, which no field on the ` +
+            `contact record holds. The fields are: ${[...known].join(', ') || '(none defined)'}.`,
+        );
+      }
+    }
+
+    /**
+     * Unique on (org_id, name), and the two cases are genuinely different.
+     *
+     * The same definition again is the same group: a re-run, and doing nothing
+     * is right. A DIFFERENT definition under a name already in use is not
+     * idempotent at all — it would change who an existing recurring send goes
+     * to, silently, and the owner would find out when the wrong people got a
+     * text. That one is refused out loud.
+     *
+     * Neither path returns an effect, because rollback deletes effects and a
+     * segment this run did not create is an audience somebody is already
+     * sending to.
+     */
+    const existing = await ctx.db.selectOne<{ id: string; filters: Record<string, unknown> | null }>(
+      'segments',
+      { name: input.name },
+    );
+    if (existing) {
+      const same = JSON.stringify(existing.filters ?? {}) === JSON.stringify(filters);
+      if (same) return [];
+      throw new Error(
+        `A group called "${input.name}" already exists and means something different. ` +
+          'Give this one another name — changing the old one would quietly redirect whatever ' +
+          'is already sending to it.',
+      );
+    }
+
+    const row = await ctx.db.insert('segments', { name: input.name, filters });
+    return [{ entity: 'segments', entityId: row.id }];
   },
 });
 
@@ -936,6 +1183,7 @@ export const ALL_ACTIONS = [
   triggerCreate,
   pipelineCreate,
   fieldDefine,
+  segmentCreate,
   formCreate,
   sequenceCreate,
   teamEnable,

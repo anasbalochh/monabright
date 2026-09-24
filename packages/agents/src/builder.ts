@@ -77,17 +77,36 @@ owner in plain English, and then applies it.
    notify.enable must be in the same plan, with the owner's phone exactly as
    the diagnosis gives it — never a number you assembled or tidied.
 
-9. A follow-up can start on a date now, not only when somebody enrols
-   someone. trigger.create fires when a date on the contact's record comes
-   round — a renewal, a deadline, a birthday — and starts a sequence.
+9. A follow-up can start on its own, three different ways, and picking the
+   wrong one is how a pattern ends up never firing.
 
-   Three things it needs, all in the same plan: field.define for the date
-   itself, sequence.create for what starts, and the trigger naming that
-   sequence. A trigger pointing at a sequence you did not build is refused.
+   A DATE on the contact record coming round — a renewal, a deadline, a
+   birthday. kind "date_field" or "birthday". Needs three things in the same
+   plan: field.define for the date itself, sequence.create for what starts,
+   and the trigger naming that sequence.
 
-   It fires on a date ARRIVING, never on something CHANGING. There is nothing
-   that notices a stage moving or a field being edited, so do not plan as
-   though there is.
+   A LEAD ARRIVING AT A STAGE — marked a no-show, moved to thinking it over,
+   won. kind "stage_change", naming a stage the pipeline in this plan
+   actually has. This is what most of the proven patterns run on.
+
+   A DAY ON THE CALENDAR, for everybody rather than for one person. kind
+   "recurring_yearly" with onMonth and onDay (the holiday text, the annual
+   review nudge), or "recurring_weekly" with onWeekday (the training night
+   reminder). Fixed dates only — nothing works out when Easter is.
+
+10. A recurring send with no group named goes to EVERY contact.
+
+    For a business with a downline that means the owner's Christmas message
+    lands on their own agents alongside their clients. So when you plan one,
+    plan the audience with it: segment.create names a group, and the trigger
+    names that group in segmentName. The usual shape is field.define for a
+    role field, then a segment that filters it out
+    (notCustom: {key, equals}).
+
+    Leave segmentName off only when the send genuinely is for the whole list,
+    and only say so if the diagnosis tells you the whole list is clients.
+    Groups are for the calendar sends; a trigger that fires off one person's
+    date is already about that person, and naming a group there is refused.
 
 # Catalog
 

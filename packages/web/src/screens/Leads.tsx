@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import type { Board, ConsentRecord } from '../api.js';
+import { useEffect, useState } from 'react';
+import { api, type Board, type ConsentRecord, type ScheduleView } from '../api.js';
 
 /**
  * The lead board.
@@ -16,19 +16,38 @@ import type { Board, ConsentRecord } from '../api.js';
 export function Leads({
   board,
   busy,
+  sessionId,
   onAdd,
   onMove,
   onBack,
 }: {
   board: Board;
   busy: boolean;
+  /** Only live sessions have a schedule; demo mode has no database to read. */
+  sessionId?: string;
   onAdd(name: string, contact: string): void;
   onMove(leadId: string, stage: string): void;
   onBack(): void;
 }) {
   const [name, setName] = useState('');
   const [contact, setContact] = useState('');
-  const [layout, setLayout] = useState<'board' | 'table'>('board');
+  const [layout, setLayout] = useState<'board' | 'table' | 'schedule'>('board');
+  const [schedule, setSchedule] = useState<ScheduleView | null>(null);
+  const [scheduleError, setScheduleError] = useState('');
+
+  /**
+   * Loaded when the tab is opened, not with the board.
+   *
+   * It costs a count over every contact for each group, and most visits to
+   * this screen are somebody adding a lead.
+   */
+  useEffect(() => {
+    if (layout !== 'schedule' || !sessionId || schedule) return;
+    api
+      .schedule(sessionId)
+      .then(setSchedule)
+      .catch((e: Error) => setScheduleError(e.message));
+  }, [layout, sessionId, schedule]);
 
   function add() {
     const n = name.trim();
@@ -108,6 +127,14 @@ function Consent({ records }: { records: ConsentRecord[] }) {
         <button className={layout === 'table' ? 'on' : ''} onClick={() => setLayout('table')}>
           Table
         </button>
+        {sessionId && (
+          <button
+            className={layout === 'schedule' ? 'on' : ''}
+            onClick={() => setLayout('schedule')}
+          >
+            Schedule
+          </button>
+        )}
       </div>
 
       {layout === 'board' ? (
@@ -147,6 +174,8 @@ function Consent({ records }: { records: ConsentRecord[] }) {
             );
           })}
         </div>
+      ) : layout === 'schedule' ? (
+        <Schedule view={schedule} error={scheduleError} />
       ) : (
         <table className="leadtable">
           <thead>
@@ -177,6 +206,61 @@ function Consent({ records }: { records: ConsentRecord[] }) {
           </tbody>
         </table>
       )}
+    </div>
+  );
+}
+
+/**
+ * What goes out on its own, and to how many people.
+ *
+ * The reach is the point of this screen. A recurring send is provisioned once
+ * and fires months later, and the mistake nobody catches is the audience: a
+ * holiday text meant for clients that also reaches every agent in the
+ * downline. "Every 25 December · 214 people · Clients" is a sentence an owner
+ * can look at and say no to.
+ */
+function Schedule({ view, error }: { view: ScheduleView | null; error: string }) {
+  if (error) return <p className="emptycol">{error}</p>;
+  if (!view) return <p className="emptycol">Reading the schedule…</p>;
+
+  return (
+    <div className="schedule">
+      <h3>Sends that come round</h3>
+      {view.sends.length === 0 && (
+        <p className="emptycol">Nothing is on a schedule yet.</p>
+      )}
+      {view.sends.map((send) => (
+        <article className="leadcard" key={send.id}>
+          <div className="leadname">{send.name}</div>
+          <div className="leadcontact">
+            {send.when} · {send.timezone.split('/').pop()?.replace(/_/g, ' ')}
+          </div>
+          <div className="leadcontact">Starts “{send.sequence}”</div>
+          {send.audience ? (
+            <div className="hasconsent">
+              {send.audience} · {send.reach} {send.reach === 1 ? 'person' : 'people'}
+            </div>
+          ) : (
+            // Said loudly on purpose. No group named means every contact, and
+            // for a business with a downline that is the owner's own agents.
+            <div className="noconsent">
+              Every contact you have · {send.reach} {send.reach === 1 ? 'person' : 'people'}
+            </div>
+          )}
+        </article>
+      ))}
+
+      <h3>Groups</h3>
+      {view.groups.length === 0 && <p className="emptycol">No groups yet.</p>}
+      {view.groups.map((group) => (
+        <article className="leadcard" key={group.id}>
+          <div className="leadname">{group.name}</div>
+          <div className="leadcontact">{group.means}</div>
+          <div className="leadcontact">
+            {group.size} {group.size === 1 ? 'person' : 'people'} today
+          </div>
+        </article>
+      ))}
     </div>
   );
 }

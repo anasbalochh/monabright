@@ -644,6 +644,258 @@ try {
       );
       ok('so nothing is left to send', stale.due === 0 && stale.sent === 0);
     }
+
+    // ------------------------- sends that come round, and who they reach
+    //
+    // The pair that has to be tested together. A recurring send with no
+    // audience goes to everybody — and for a business that recruits, everybody
+    // includes the downline, so the owner's Christmas text lands on their own
+    // agents. Every assertion below is about one of the two halves failing
+    // quietly rather than loudly.
+    {
+      const { sweepWith } = await import('@monabright/messaging');
+
+      const planId = await newPlanRow();
+      const built = await applyPlan(orgId, planId, {
+        actions: [
+          { actionId: 'consent.enable', input: CONSENT },
+          {
+            actionId: 'field.define',
+            input: { key: 'role', label: 'Role', kind: 'select', options: ['client', 'agent'] },
+          },
+          {
+            actionId: 'segment.create',
+            input: { name: 'Clients', notCustom: { key: 'role', equals: 'agent' } },
+          },
+          {
+            actionId: 'sequence.create',
+            input: {
+              name: 'Holiday note',
+              channel: 'sms',
+              steps: [{ waitHours: 0, body: 'Merry Christmas from all of us here.', audience: 'contact' }],
+              expectedContactsPerDay: 10,
+            },
+          },
+          {
+            actionId: 'sequence.create',
+            input: {
+              name: 'Training night',
+              channel: 'sms',
+              steps: [{ waitHours: 0, body: 'Training call tonight at 8.', audience: 'contact' }],
+              expectedContactsPerDay: 10,
+            },
+          },
+          {
+            actionId: 'trigger.create',
+            input: {
+              name: 'Christmas',
+              kind: 'recurring_yearly',
+              onMonth: 12,
+              onDay: 25,
+              sequenceName: 'Holiday note',
+              segmentName: 'Clients',
+              timezone: 'America/Chicago',
+            },
+          },
+          {
+            actionId: 'trigger.create',
+            input: {
+              name: 'Tuesday training',
+              kind: 'recurring_weekly',
+              onWeekday: 2,
+              sequenceName: 'Training night',
+              segmentName: 'Clients',
+              timezone: 'America/Chicago',
+            },
+          },
+        ],
+      });
+      ok('a recurring send and its audience can be built', built.ok, built.failedAt ? JSON.stringify(built.failedAt) : '');
+
+      const db = await withOrg(orgId, async (d) => d);
+      const christmas = await db.selectOne<{ id: string; segment_id: string }>('triggers', { name: 'Christmas' });
+      const tuesday = await db.selectOne<{ id: string }>('triggers', { name: 'Tuesday training' });
+      ok('the yearly send is aimed at the group, not the whole list', Boolean(christmas?.segment_id));
+
+      /**
+       * Build-time refusals. Each of these would otherwise be a row that looks
+       * fine and reaches nobody — discovered on the morning it did not send.
+       */
+      {
+        const unknownField = await applyPlan(orgId, await newPlanRow(), {
+          actions: [
+            { actionId: 'segment.create', input: { name: 'Ghosts', custom: { key: 'never_defined', equals: 'x' } } },
+          ],
+        });
+        ok('a group filtered on a field nobody defined is refused', !unknownField.ok);
+
+        const emptyGroup = await applyPlan(orgId, await newPlanRow(), {
+          actions: [{ actionId: 'segment.create', input: { name: 'Everyone really' } }],
+        });
+        ok('and a group with no filters at all is refused', !emptyGroup.ok);
+
+        const sameName = await applyPlan(orgId, await newPlanRow(), {
+          actions: [
+            { actionId: 'segment.create', input: { name: 'Clients', custom: { key: 'role', equals: 'agent' } } },
+          ],
+        });
+        ok('a group name reused for a different meaning is refused', !sameName.ok);
+
+        const rerun = await applyPlan(orgId, await newPlanRow(), {
+          actions: [
+            { actionId: 'segment.create', input: { name: 'Clients', notCustom: { key: 'role', equals: 'agent' } } },
+          ],
+        });
+        ok('but the same group again is a no-op, not a failure', rerun.ok);
+
+        const noSuchGroup = await applyPlan(orgId, await newPlanRow(), {
+          actions: [
+            {
+              actionId: 'trigger.create',
+              input: {
+                name: 'Aimless',
+                kind: 'recurring_weekly',
+                onWeekday: 3,
+                sequenceName: 'Holiday note',
+                segmentName: 'People Who Were Never Built',
+              },
+            },
+          ],
+        });
+        ok('a send aimed at a group that was never built is refused', !noSuchGroup.ok);
+
+        const impossibleDate = await applyPlan(orgId, await newPlanRow(), {
+          actions: [
+            {
+              actionId: 'trigger.create',
+              input: {
+                name: 'Never',
+                kind: 'recurring_yearly',
+                onMonth: 4,
+                onDay: 31,
+                sequenceName: 'Holiday note',
+                segmentName: 'Clients',
+              },
+            },
+          ],
+        });
+        ok('and a date that is not on the calendar is refused', !impossibleDate.ok);
+      }
+
+      // One of the contacts is our own agent. This is the person the whole
+      // feature exists to leave out.
+      const contacts = await db.selectMany<{ id: string }>('contacts', {});
+      const agent = contacts[0]!;
+      await db.update('contacts', agent.id, { custom: { role: 'agent' } });
+      const clients = contacts.length - 1;
+      ok('there are contacts to send to', clients >= 1, `${contacts.length} contacts, 1 of them an agent`);
+
+      const firesFor = async (triggerId: string) =>
+        db.selectMany<{ contact_id: string; occurrence: string }>('trigger_fires', {
+          trigger_id: triggerId,
+        });
+
+      // Thursday 24 December, in Chicago: neither the 25th nor a Tuesday.
+      await sweepWith(db, new Date('2026-12-24T18:00:00Z'));
+      ok('nothing goes out on a day that is not the day', (await firesFor(christmas!.id)).length === 0);
+      ok('and nothing on a day that is not the weekday', (await firesFor(tuesday!.id)).length === 0);
+
+      // Friday 25 December.
+      const xmas = await sweepWith(db, new Date('2026-12-25T18:00:00Z'));
+      const xmasFires = await firesFor(christmas!.id);
+      ok('the yearly send goes out on its date', xmasFires.length === clients, `${xmasFires.length} of ${clients}`);
+      ok('and not to our own agent', !xmasFires.some((f) => f.contact_id === agent.id));
+      ok('the occurrence is the year', xmasFires[0]?.occurrence === '2026', xmasFires[0]?.occurrence);
+      ok('the weekly one does not fire on a Friday', (await firesFor(tuesday!.id)).length === 0);
+      ok('and the sweep reports what it enrolled', xmas.enrolled >= clients, String(xmas.enrolled));
+
+      // The same day again — a cron that runs hourly, a redeploy, a retry.
+      const again = await sweepWith(db, new Date('2026-12-25T23:00:00Z'));
+      ok('running it twice on the day sends nothing twice', (await firesFor(christmas!.id)).length === clients);
+      ok('and says so rather than silently doing nothing', again.alreadyFired >= clients, String(again.alreadyFired));
+
+      // Tuesday 8 December.
+      await sweepWith(db, new Date('2026-12-08T18:00:00Z'));
+      const week1 = await firesFor(tuesday!.id);
+      ok('the weekly send goes out on its weekday', week1.length === clients, `${week1.length} of ${clients}`);
+      ok('the occurrence is the ISO week', /^2026-W\d\d$/.test(week1[0]?.occurrence ?? ''), week1[0]?.occurrence);
+
+      // Later the same Tuesday. A date alone could not tell this apart from
+      // next Tuesday, which is why the occurrence is a week and not a day.
+      await sweepWith(db, new Date('2026-12-08T23:30:00Z'));
+      ok('twice in one week is still once', (await firesFor(tuesday!.id)).length === clients);
+
+      /**
+       * Next Tuesday is a different send. The enrolment from last week is
+       * finished by then in real life, so it is finished here — otherwise the
+       * runner would report the contact as busy, which is a different (and
+       * also correct) outcome and not what this case is about.
+       */
+      const enrolments = await db.selectMany<{ id: string }>('enrollments', {});
+      for (const e of enrolments) await db.update('enrollments', e.id, { status: 'done' });
+
+      const week2sweep = await sweepWith(db, new Date('2026-12-15T18:00:00Z'));
+      const week2 = await firesFor(tuesday!.id);
+      ok('and next week is a new send', week2.length === clients * 2, `${week2.length} fires over two weeks`);
+      ok('which was enrolled rather than skipped', week2sweep.enrolled >= clients, String(week2sweep.enrolled));
+      ok('the two weeks are named differently', new Set(week2.map((f) => f.occurrence)).size === 2);
+
+      /**
+       * And the owner can see it before it fires.
+       *
+       * The gap this closes is the one the board closed for pipelines: a
+       * recurring send is provisioned once and fires months later, so the
+       * mistake in it — the audience — is invisible until the day it is not.
+       */
+      {
+        const { scheduleFor } = await import('../packages/web/server/crm.js');
+        const view = await scheduleFor(orgId);
+        ok('the schedule reads back both sends', view.sends.length === 2, `${view.sends.length}`);
+        ok(
+          'saying when, in words',
+          view.sends.some((s) => s.when === 'Every 25 December'),
+          view.sends.map((s) => s.when).join(' / '),
+        );
+        ok(
+          'and who, counted as the list stands today',
+          view.sends.every((s) => s.audience === 'Clients' && s.reach === clients),
+          view.sends.map((s) => `${s.audience}:${s.reach}`).join(' / '),
+        );
+        ok(
+          'the group explains itself in words rather than JSON',
+          view.groups[0]?.means === 'role is not agent',
+          view.groups[0]?.means,
+        );
+        ok('and counts the same people', view.groups[0]?.size === clients, String(view.groups[0]?.size));
+      }
+
+      /**
+       * Deleting the audience.
+       *
+       * This is the case that changed the schema. The column started as ON
+       * DELETE SET NULL, and null on it already means "every contact" — so
+       * removing the group called Clients would have quietly reaimed the
+       * Christmas text at the whole list, agents included, by the one route
+       * nobody would think to check. Deleting the group now deletes the sends
+       * aimed at it: no send is a smaller mistake than the wrong send.
+       */
+      await db.deleteById('segments', christmas!.segment_id);
+      ok('deleting a group takes its sends with it', !(await db.selectOne('triggers', { name: 'Christmas' })));
+      ok('including the weekly one', !(await db.selectOne('triggers', { name: 'Tuesday training' })));
+
+      ok(
+        'and its record of what it had already sent',
+        (await db.selectMany('trigger_fires', { trigger_id: christmas!.id })).length === 0,
+      );
+
+      // The year after. Nothing is aimed at anybody, so nothing goes out — as
+      // opposed to a send with a null audience, which would mean everybody.
+      await sweepWith(db, new Date('2027-12-25T18:00:00Z'));
+      ok(
+        'so the next Christmas reaches nobody rather than everybody',
+        (await db.selectMany('trigger_fires', { occurrence: '2027' })).length === 0,
+      );
+    }
   }
 } catch (err) {
   console.error('\n  ERROR:', err instanceof Error ? err.message : err);

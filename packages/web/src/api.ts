@@ -36,6 +36,29 @@ export interface Board {
   leads: Lead[];
 }
 
+/** A send that comes round on a calendar, and how many people it reaches. */
+export interface ScheduledSend {
+  id: string;
+  name: string;
+  when: string;
+  sequence: string;
+  audience: string | null;
+  reach: number;
+  timezone: string;
+}
+
+export interface SegmentSummary {
+  id: string;
+  name: string;
+  means: string;
+  size: number;
+}
+
+export interface ScheduleView {
+  sends: ScheduledSend[];
+  groups: SegmentSummary[];
+}
+
 export interface SessionView {
   id: string;
   mode: 'live' | 'demo';
@@ -125,6 +148,7 @@ export const api = {
   build: (id: string) =>
     call<{ ok: boolean } & Partial<SessionView>>(`/api/sessions/${id}/build`, {}),
   leads: (id: string) => call<Board>(`/api/sessions/${id}/leads`),
+  schedule: (id: string) => call<ScheduleView>(`/api/sessions/${id}/schedule`),
   addLead: (id: string, name: string, contact: string) =>
     call<Board>(`/api/sessions/${id}/leads`, { name, contact }),
   moveLead: (id: string, leadId: string, stage: string) =>
@@ -134,5 +158,11 @@ export const api = {
   // Reported rather than measured server-side, because only the page knows when
   // the audio actually stopped. The server clamps it before it bills anything.
   endVoiceCall: (id: string, seconds: number) =>
-    call<{ ok: boolean; seconds: number; costUsd: number }>(`/api/voice/web/${id}/end`, { seconds }),
+    // endedReason is why the call stopped, straight from Vapi rather than
+    // guessed from the silence. The server has always returned it; the type
+    // here did not say so, which made the screen's own use of it an error.
+    call<{ ok: boolean; seconds: number; costUsd: number; endedReason: string | null }>(
+      `/api/voice/web/${id}/end`,
+      { seconds },
+    ),
 };

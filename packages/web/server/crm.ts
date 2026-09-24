@@ -1,4 +1,5 @@
 import { withOrg, type OrgDb } from '@monabright/db';
+import { resolveSegment, type SegmentFilters } from '@monabright/messaging';
 import { computeSignals } from '@monabright/shared';
 import type { Board, ConsentRecord, Lead } from './sessions.js';
 
@@ -528,5 +529,119 @@ async function startSequence(db: OrgDb, sequenceId: string, contactId: string): 
     step_index: 0,
     next_run_at: new Date().toISOString(),
     status: 'active',
+  });
+}
+
+/**
+ * The sends that come round, and who each one reaches.
+ *
+ * Here for the reason the board is here. A recurring send is provisioned into
+ * Postgres and then fires months later with nobody having seen it since the
+ * build — and the thing an owner most needs to check is not that it exists but
+ * who is in it. "Every 25 December, to 214 people" is a sentence somebody can
+ * disagree with. A row in a triggers table is not.
+ *
+ * The audience is counted live rather than stored, because the count is the
+ * answer to "who will actually get this", and that changes every time someone
+ * becomes a client.
+ */
+export interface ScheduledSend {
+  id: string;
+  name: string;
+  /** "Every 25 December", "Every Tuesday". */
+  when: string;
+  sequence: string;
+  /** The group's name, or null for every contact. */
+  audience: string | null;
+  /** How many people that is today. */
+  reach: number;
+  timezone: string;
+}
+
+export interface SegmentSummary {
+  id: string;
+  name: string;
+  /** The filter in words, not JSON — an owner has to be able to disagree with it. */
+  means: string;
+  size: number;
+}
+
+export interface ScheduleView {
+  sends: ScheduledSend[];
+  groups: SegmentSummary[];
+}
+
+const MONTHS = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+function inWords(filters: SegmentFilters): string {
+  const parts: string[] = [];
+  if (filters.stage) parts.push(`at "${filters.stage}"`);
+  if (filters.source) parts.push(`came in through ${filters.source.replace(/:$/, '')}`);
+  if (filters.custom) parts.push(`${filters.custom.key.replace(/_/g, ' ')} is ${filters.custom.equals}`);
+  if (filters.notCustom) {
+    parts.push(`${filters.notCustom.key.replace(/_/g, ' ')} is not ${filters.notCustom.equals}`);
+  }
+  return parts.length ? parts.join(', and ') : 'everyone';
+}
+
+export async function scheduleFor(orgId: string): Promise<ScheduleView> {
+  return withOrg(orgId, async (db) => {
+    const segments = await db.selectMany<{ id: string; name: string; filters: SegmentFilters | null }>(
+      'segments',
+      {},
+    );
+
+    const groups: SegmentSummary[] = [];
+    const reachByGroup = new Map<string, number>();
+    for (const s of segments) {
+      const size = (await resolveSegment(db, s.filters ?? {})).length;
+      reachByGroup.set(s.id, size);
+      groups.push({ id: s.id, name: s.name, means: inWords(s.filters ?? {}), size });
+    }
+
+    const triggers = await db.selectMany<{
+      id: string;
+      name: string;
+      kind: string;
+      on_month: number | null;
+      on_day: number | null;
+      on_weekday: number | null;
+      segment_id: string | null;
+      sequence_id: string;
+      timezone: string;
+      active: boolean;
+    }>('triggers', { active: true });
+
+    const recurring = triggers.filter(
+      (t) => t.kind === 'recurring_yearly' || t.kind === 'recurring_weekly',
+    );
+    if (!recurring.length) return { sends: [], groups };
+
+    const sequences = await db.selectMany<{ id: string; name: string }>('sequences', {});
+    const sequenceName = new Map(sequences.map((s) => [s.id, s.name]));
+    const groupName = new Map(segments.map((s) => [s.id, s.name]));
+
+    // Everyone, for the sends that name no group. Counted once rather than per
+    // trigger, and it is the number that should make an owner look twice.
+    const everyone = (await db.selectMany<{ id: string }>('contacts', {})).length;
+
+    const sends = recurring.map((t) => ({
+      id: t.id,
+      name: t.name,
+      when:
+        t.kind === 'recurring_yearly'
+          ? `Every ${t.on_day} ${MONTHS[(t.on_month ?? 1) - 1]}`
+          : `Every ${WEEKDAYS[t.on_weekday ?? 0]}`,
+      sequence: sequenceName.get(t.sequence_id) ?? 'a follow-up',
+      audience: t.segment_id ? (groupName.get(t.segment_id) ?? null) : null,
+      reach: t.segment_id ? (reachByGroup.get(t.segment_id) ?? 0) : everyone,
+      timezone: t.timezone,
+    }));
+
+    return { sends, groups };
   });
 }

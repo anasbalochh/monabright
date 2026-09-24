@@ -471,6 +471,18 @@ button { font: inherit; }
 .leadtable th { font-size: 12px; color: var(--muted); font-weight: 500; background: var(--paper); }
 .leadtable td { color: var(--ink); }
 
+/* The sends that come round. Narrow on purpose: it is a list to read down,
+   not a board to scan across, and the audience line is the part that matters. */
+.schedule { max-width: 460px; }
+.schedule h3 {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+  margin: 18px 2px 9px;
+  letter-spacing: 0.02em;
+}
+.schedule h3:first-child { margin-top: 0; }
+
 /* ------------------------------------------------------- the way in */
 
 .orbcall {
