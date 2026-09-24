@@ -522,14 +522,15 @@ opens the Privacy Policy from that same URL.
 
 ### The three clocks
 
-`vercel.json` schedules them. They are separate because they ask different
-questions, and merging them would make one of the three wrong.
+`supabase/schedule.sql` schedules them, from pg_cron in the database rather
+than from the host. They are separate because they ask different questions,
+and merging them would make one of the three wrong.
 
 | Job | Runs | Asks |
 | --- | --- | --- |
-| `/api/internal/cron/sequences` | every 5 minutes | which enrolments are owed their next step |
-| `/api/internal/cron/appointments` | every 10 minutes | is it two hours before somebody's meeting |
-| `/api/internal/cron/triggers` | daily | has anyone's date come round |
+| `/api/internal/cron/sequences` | every minute | which enrolments are owed their next step |
+| `/api/internal/cron/appointments` | every 5 minutes | is it two hours before somebody's meeting |
+| `/api/internal/cron/triggers` | hourly | has anyone's date come round |
 
 Each runs **every org** from one call, because a hosted scheduler fires a URL
 and cannot pass an argument — otherwise a deployment with forty clients would
@@ -545,11 +546,19 @@ Bearer token from `CRON_SECRET`, or `x-internal-secret` so the same URL can be
 poked by hand with curl. **With neither configured they refuse**, rather than
 being open.
 
-> **Cron frequency is a plan limit.** Hobby allows two cron jobs, once a day
-> each — which makes the sequence runner useless, since a follow-up owed at
-> 09:01 would go out the next morning. Pro allows minute granularity. If that
-> is not wanted, `supabase/schedule.sql` drives the same three endpoints from
-> pg_cron with no such limit; it is run by hand, once, per environment.
+> **Why not the host's own scheduler.** Vercel's Hobby plan allows two cron
+> jobs and runs each at most once a day, and it refuses the deploy outright
+> rather than degrading — so `vercel.json` carries no `crons` block. That
+> limit is not something to work around: once a day makes the sequence runner
+> pointless, since a follow-up owed at 09:01 would go out the next morning.
+>
+> pg_cron is already in the database, has no such limit, and costs nothing. It
+> needs the app's URL and the same `INTERNAL_SECRET` the app holds, both put
+> in the Supabase vault — `supabase/schedule.sql` has the statements and the
+> queries for checking that the jobs are not quietly failing.
+>
+> On Pro, moving the schedule back into `vercel.json` is three lines; the
+> endpoints are the same either way.
 
 The `POST /api/internal/{run-sequences,sweep-triggers,sweep-appointments}`
 endpoints are still there and still take an `orgId`. Those are for running one

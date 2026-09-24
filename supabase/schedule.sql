@@ -1,85 +1,102 @@
 -- The schedule.
 --
 -- NOT a migration, and deliberately not in supabase/migrations/. Everything in
--- here is environment-specific — a project URL, a key reference, a deployed
--- app — and a migration that carries those would be applied to the wrong
--- environment by the next `db push` and quietly create a job pointing at
--- somebody else's URL. Run this by hand, once, per environment.
+-- here is environment-specific — a deployed app's URL and a shared secret —
+-- and a migration carrying those would be applied to the wrong environment by
+-- the next `db push` and quietly create a job pointing at somebody else's URL.
+-- Run this by hand, once, per environment.
+--
+-- ---------------------------------------------------------------------------
+-- WHY THE SCHEDULE LIVES HERE AND NOT WITH THE APP
+-- ---------------------------------------------------------------------------
+--
+-- Vercel's Hobby plan allows two cron jobs and runs each at most once a day.
+-- That is not a limitation to work around; it makes the sequence runner
+-- pointless — a follow-up owed at 09:01 would go out the next morning, which
+-- is the one thing the product exists to prevent.
+--
+-- pg_cron is already in this database, has no such limit, and costs nothing.
+-- So the schedule lives beside the data it is scheduling work for.
+--
+-- It calls the APP, not the database. Every message leaves through sendSms in
+-- packages/messaging, behind campaign approval, consent, STOP, quiet hours and
+-- the carrier caps. Re-implementing any of that in SQL would mean two places
+-- to get A2P compliance right and only one of them would stay right.
 --
 -- ---------------------------------------------------------------------------
 -- BEFORE THIS WILL DO ANYTHING
 -- ---------------------------------------------------------------------------
 --
--- 1. The app has to be reachable from the internet.
+-- 1. The app has to be deployed and reachable from the internet. These jobs
+--    run in Supabase's cloud; an APP_URL of http://localhost:5173 resolves,
+--    inside the database's own network, to nothing.
 --
---    This is the one that is easy to miss. The edge functions run in
---    Supabase's cloud and call back into the Node app, because sendSms is the
---    single chokepoint every message passes through and must not be
---    reimplemented in a second runtime. An APP_URL of http://localhost:5173
---    resolves, inside the function's own container, to the function itself.
+-- 2. The app must hold the same INTERNAL_SECRET this file stores. Different
+--    values give 401 on every tick, forever, which looks like coverage.
 --
---    So: deploy the app, then set APP_URL to its public URL.
+-- 3. Both secrets in the vault, not written into the job body — cron.job is a
+--    readable table, and a secret pasted there is a secret in a table nobody
+--    remembers is there:
 --
--- 2. Both functions need their secrets:
---
---      supabase secrets set APP_URL=https://your-app.example.com
---      supabase secrets set INTERNAL_SECRET=<the same value the app holds>
---
---    Without them each function returns 500 and does nothing, which is the
---    right failure — it refuses rather than calling an app endpoint
---    unauthenticated.
---
--- 3. Both functions deployed:
---
---      supabase functions deploy sequence-tick
---      supabase functions deploy trigger-sweep
---
--- Until all three are true, scheduling these produces a job that runs and
--- fails on every tick, forever — which is worse than no job, because it looks
--- like coverage.
+--      select vault.create_secret('https://your-app.vercel.app', 'app_url');
+--      select vault.create_secret('<the INTERNAL_SECRET>', 'internal_secret');
 --
 -- ---------------------------------------------------------------------------
 
 create extension if not exists pg_cron;
 create extension if not exists pg_net;
 
--- The anon key, so the scheduler can satisfy verify_jwt on the functions.
---
--- In the vault rather than written into the job body: cron.job is readable,
--- and a key pasted there is a key in a table nobody remembers is there. The
--- anon key is public by design, so this is tidiness more than secrecy — but
--- the same statement is what you would use for a key that is not, and getting
--- into the habit costs nothing.
---
---   select vault.create_secret('<anon key>', 'supabase_anon_key');
---
--- and the project URL, so this file carries no hostname of its own:
---
---   select vault.create_secret('https://<ref>.supabase.co', 'supabase_url');
+/**
+ * One call per job, not one per tenant.
+ *
+ * The app's /api/internal/cron/* endpoints run every org themselves, so this
+ * file does not need to know which orgs exist — and a deployment with forty
+ * clients does not need forty jobs. The app catches a failure per org, counts
+ * it, and keeps going, so one broken tenant cannot silence the rest.
+ *
+ * An earlier version of this called two Supabase edge functions, which
+ * enumerated the orgs and poked the app once each. Those still exist in
+ * supabase/functions/ for a deployment that would rather schedule that way;
+ * this path has one moving part fewer and no deploy step of its own.
+ */
+create or replace function public.poke_app(job text, seconds int)
+returns bigint
+language sql
+security definer
+set search_path = ''
+as $$
+  select net.http_post(
+    url     := (select decrypted_secret from vault.decrypted_secrets where name = 'app_url')
+               || '/api/internal/cron/' || job,
+    headers := jsonb_build_object(
+      'content-type', 'application/json',
+      'x-internal-secret',
+        (select decrypted_secret from vault.decrypted_secrets where name = 'internal_secret')
+    ),
+    body    := '{}'::jsonb,
+    timeout_milliseconds := seconds * 1000
+  );
+$$;
+
+revoke all on function public.poke_app(text, int) from public, anon, authenticated;
+
+comment on function public.poke_app is
+  'Calls one of the app''s scheduled jobs with the shared secret. Used by cron only.';
 
 -- ------------------------------------------------------------ sequence tick
 --
 -- Every minute. A lead who replied at 09:01 is owed their next step at 09:01,
 -- and the whole promise of the follow-up is that nothing sits.
-select cron.schedule(
-  'sequence-tick',
-  '* * * * *',
-  $$
-  select net.http_post(
-    url     := (select decrypted_secret from vault.decrypted_secrets where name = 'supabase_url')
-               || '/functions/v1/sequence-tick',
-    headers := jsonb_build_object(
-      'content-type', 'application/json',
-      'Authorization', 'Bearer ' ||
-        (select decrypted_secret from vault.decrypted_secrets where name = 'supabase_anon_key')
-    ),
-    body    := '{}'::jsonb,
-    timeout_milliseconds := 30000
-  );
-  $$
-);
+select cron.schedule('sequence-tick', '* * * * *', $$select public.poke_app('sequences', 50)$$);
 
--- ------------------------------------------------------------ date sweep
+-- ------------------------------------------------------ appointment reminders
+--
+-- Every five minutes. "Two hours before" is a moment that has to be noticed
+-- within a few minutes of arriving — an hour late is a reminder about a
+-- meeting that has started.
+select cron.schedule('appointment-sweep', '*/5 * * * *', $$select public.poke_app('appointments', 50)$$);
+
+-- ---------------------------------------------------------------- date sweep
 --
 -- Hourly, and the difference from the tick above is the point. This asks
 -- whether anyone's date came round, and a date changes once a day. Running it
@@ -88,36 +105,23 @@ select cron.schedule(
 --
 -- Hourly rather than daily because the day does not turn over at the same
 -- moment for everybody: each trigger carries its own business timezone, so
--- midnight arrives at twenty-odd different UTC hours. An org on a half-hour
--- offset fires up to thirty minutes late, which for a date-based follow-up is
--- not a difference anyone can feel.
+-- midnight arrives at twenty-odd different UTC hours.
 --
 -- A trigger that fires at midnight local is not a problem to solve here
 -- either. The first message meets quiet hours, is refused, and the runner
 -- brings it back round until 8am.
-select cron.schedule(
-  'trigger-sweep',
-  '7 * * * *', -- seven past, so it does not contend with the minute tick
-  $$
-  select net.http_post(
-    url     := (select decrypted_secret from vault.decrypted_secrets where name = 'supabase_url')
-               || '/functions/v1/trigger-sweep',
-    headers := jsonb_build_object(
-      'content-type', 'application/json',
-      'Authorization', 'Bearer ' ||
-        (select decrypted_secret from vault.decrypted_secrets where name = 'supabase_anon_key')
-    ),
-    body    := '{}'::jsonb,
-    timeout_milliseconds := 60000
-  );
-  $$
-);
+select cron.schedule('trigger-sweep', '7 * * * *', $$select public.poke_app('triggers', 50)$$);
 
 -- ---------------------------------------------------------------------------
 -- CHECKING IT
 -- ---------------------------------------------------------------------------
 --
+-- What is scheduled:
+--
 --   select jobid, jobname, schedule, active from cron.job;
+--
+-- Whether it is working. This is the one to look at first — a job that runs
+-- and fails looks exactly like a job that works, from the schedule alone:
 --
 --   select j.jobname, r.status, r.return_message, r.start_time
 --   from cron.job_run_details r
@@ -125,17 +129,14 @@ select cron.schedule(
 --   order by r.start_time desc
 --   limit 20;
 --
--- A job whose status is 'succeeded' only means the HTTP call was made. What
--- came back is in net._http_response:
+-- And what the app actually answered, since a 401 or a 500 is a successful
+-- HTTP call as far as cron is concerned:
 --
---   select id, status_code, content, created
+--   select id, status_code, content::text, created
 --   from net._http_response
 --   order by created desc
 --   limit 20;
 --
--- A 500 with "APP_URL and INTERNAL_SECRET must be set" is step 2 above. A
--- timeout or a connection error is usually step 1 — the app is not reachable.
+-- Turning one off, or all of them:
 --
--- To stop one:
---
---   select cron.unschedule('trigger-sweep');
+--   select cron.unschedule('sequence-tick');

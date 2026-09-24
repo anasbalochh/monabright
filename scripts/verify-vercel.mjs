@@ -96,20 +96,24 @@ try {
   );
 
   /**
-   * The schedule is a plan limit, and the deploy is refused rather than
-   * degraded — so it is worth reading here instead of in a rejected build.
-   * Hobby allows two cron jobs and runs each at most once a day, which would
-   * make the sequence runner useless anyway: a follow-up owed at 09:01 would
-   * go out the next morning. supabase/schedule.sql drives the same endpoints
-   * from pg_cron with no such limit.
+   * The schedule is a plan limit, and the deploy is REFUSED rather than
+   * degraded — "Hobby accounts are limited to daily cron jobs" — so it is
+   * worth reading here instead of in a rejected build.
+   *
+   * This repo keeps no `crons` block for that reason; pg_cron in the database
+   * has no such limit and the endpoints are the same either way. The check
+   * stays because moving the schedule back here on Pro is three lines, and
+   * three lines is exactly how a Hobby deploy gets refused again.
    */
   const crons = config.crons ?? [];
-  const sub_daily = crons.filter((c) => !/^\d+ \d+ \* \* \*$/.test(String(c.schedule)));
-  if (crons.length > 2 || sub_daily.length) {
+  const oftener = crons.filter((c) => !/^\d+ \d+ \* \* \*$/.test(String(c.schedule)));
+  if (crons.length > 2 || oftener.length) {
     console.log(
-      `  ${crons.length} cron job(s), ${sub_daily.length} more often than daily — needs Pro.\n` +
-        '  On Hobby the deploy is refused: two jobs, once a day each.\n',
+      `  ${crons.length} cron job(s), ${oftener.length} more often than daily — needs Pro.\n` +
+        '  On Hobby the deploy is refused outright: two jobs, once a day each.\n',
     );
+  } else if (!crons.length) {
+    console.log('  no crons here — the schedule is in supabase/schedule.sql\n');
   } else {
     console.log('');
   }
