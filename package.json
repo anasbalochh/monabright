@@ -22,7 +22,8 @@
     "eval:builder": "node evals/builder.mjs",
     "eval:executor": "tsx evals/executor-live.mts",
     "mutate": "node evals/mutate.mjs",
-    "verify:vercel": "node scripts/verify-vercel.mjs"
+    "verify:vercel": "node scripts/verify-vercel.mjs",
+    "try:bundle": "node scripts/run-bundle.mjs ."
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "^0.65.0",

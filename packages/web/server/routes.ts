@@ -17,6 +17,7 @@ import {
 import { GREETING, scriptedTurn } from './coach-scripted.js';
 import { demoApply, planWithPreview } from './demo-build.js';
 import { liveApply, livePlan, liveReady, liveTurn, syncLiveOrg } from './coach-live.js';
+import { readiness } from './ready.js';
 import { placeCall, voiceCompletion, voiceReady, voiceWebhook } from './voice.js';
 import { endWebCall, grantWebCall, voiceWebReady, webCompletion, webWebhook } from './voice-web.js';
 import { publishForm, renderForm, renderPublicForm, sessionForFormKey, submitLead } from './capture.js';
@@ -109,6 +110,21 @@ async function route(
   body: any,
   headers: Record<string, unknown> = {},
 ): Promise<Reply | null> {
+  /**
+   * What is actually wrong.
+   *
+   * /api/health reports whether the environment variables are present;
+   * this one uses them. A key that is present and wrong looks identical to a
+   * key that is right until something tries it, and the thing that tries it
+   * first should not be a customer clicking Start.
+   *
+   * Public, like health, and it says nothing a caller could not learn by
+   * pressing the button — no values, only whether each dependency answered.
+   */
+  if (path === '/api/ready' && method === 'GET') {
+    return ok(await readiness());
+  }
+
   if (path === '/api/health' && method === 'GET') {
     const live = liveReady();
     const voice = voiceReady();

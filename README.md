@@ -486,6 +486,34 @@ fine for the bundler and neither is fine for plain Node, so "it runs locally
 with tsx" proves nothing about the build. This asks the question in two
 seconds instead of in a failed deploy.
 
+### When a deployment does not work
+
+```
+https://<your-app>/api/ready
+```
+
+`/api/health` reports whether the environment variables are present.
+`/api/ready` **uses** them: it asks the database for something trivial and the
+model provider for its list of models — free, no tokens — and keeps whatever
+each one said. A key that is present and wrong looks exactly like a key that is
+right until something tries it, and the thing that tries it first should not be
+a customer clicking Start.
+
+```json
+{ "ok": false,
+  "missingEnv": [],
+  "database": { "ok": true,  "detail": "reachable, 64 orgs" },
+  "model":    { "ok": false, "detail": "401 ... API key is invalid." } }
+```
+
+If that all looks right and something still fails, the question is whether the
+problem is in the code or in the deployment. `npm run try:bundle` answers it:
+it bundles the function exactly as the platform does and serves it on
+localhost with the local environment. Bundling is not running — a CommonJS
+dependency pulled into an ES module bundle compiles perfectly and then throws
+on the first request — so this is how that failure is made readable instead of
+arriving as a 500.
+
 ### Two project settings that decide whether any of this runs
 
 **Root Directory must be the repository root.** Vercel's own detection looks

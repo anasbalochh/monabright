@@ -35,6 +35,25 @@ function anthropic(): Anthropic {
   return client;
 }
 
+/**
+ * Can this deployment reach the model at all?
+ *
+ * Here rather than in the web package because this is the only module allowed
+ * to hold the SDK, and a readiness check is not a reason to make a second one.
+ *
+ * It lists models, which costs nothing — no tokens, no spend row, nothing to
+ * cap. That matters: a readiness endpoint that spent money would be a
+ * readiness endpoint somebody eventually turns off, and then nobody can tell
+ * a wrong key from an unreachable one until a customer clicks Start.
+ *
+ * Throws with whatever the provider said. "Invalid API key" and "fetch failed"
+ * send you to two different places.
+ */
+export async function pingModel(): Promise<string> {
+  const list = await anthropic().models.list({ limit: 1 });
+  return list.data[0]?.id ?? 'no models listed';
+}
+
 function requireEnv(name: string): string {
   const v = process.env[name];
   if (!v) throw new Error(`Missing required env var: ${name}`);
