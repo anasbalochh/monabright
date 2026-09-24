@@ -33,17 +33,27 @@ export default async function vercel(
   const url = new URL(req.url ?? '/', 'http://vercel.local');
 
   /**
-   * The public form does not live under /api/.
+   * Which path was actually asked for.
    *
-   * Its address is /f/<key>, and its Privacy Policy and Terms hang off the
-   * same key — a lead types that URL, and a carrier reviewing the campaign
-   * opens the policy from it. A static host has no route for those, so
-   * vercel.json rewrites them here, which arrives as /api/f/<key>. Handing
-   * that straight to the router would 404, so the prefix comes back off.
+   * Every route reaches this function through a rewrite in vercel.json, which
+   * carries the original path in `__path`. That is not decoration. The
+   * catch-all filename routes one segment after /api/ and no more on this
+   * platform — /api/health answered and /api/sessions/<id>/turn returned the
+   * platform's own 404, never reaching this file at all — so the rewrite is
+   * what makes the deeper routes exist, and it necessarily replaces the path
+   * with its own.
+   *
+   * The pathname is the fallback, for the local Node server and for anything
+   * that arrives without a rewrite. `/api/f/<key>` appears there because an
+   * older rewrite sent the public form that way; the form lives at /f/<key>,
+   * which is the address a lead types and a carrier opens the policy from.
    */
-  const path = url.pathname.startsWith('/api/f/')
-    ? url.pathname.slice('/api'.length)
-    : url.pathname;
+  const rewritten = url.searchParams.get('__path');
+  const path = rewritten
+    ? rewritten
+    : url.pathname.startsWith('/api/f/')
+      ? url.pathname.slice('/api'.length)
+      : url.pathname;
 
   let body: unknown = null;
   if (req.method === 'POST') {
