@@ -21,7 +21,6 @@ fixtures/raw/
 .DS_Store
 Thumbs.db
 
-# The serverless function is built, not written. scripts/build-function.mjs
-# bundles packages/web/server/serverless.ts into here, because the platform
-# transpiles per file and this repo’s packages export raw TypeScript.
-api/
+# The function bundle. api/[...path].ts re-exports it; it is built by
+# scripts/build-function.mjs because the platform cannot load raw TypeScript.
+packages/web/function/

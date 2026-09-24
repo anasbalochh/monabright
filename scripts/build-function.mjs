@@ -19,18 +19,19 @@
  * about the source changes: the same handle() runs locally behind the Node
  * server and in production behind this.
  *
- * The output is the catch-all name the platform expects, so one function
- * answers every route rather than there being forty cold starts and forty
- * places for an auth check to drift.
+ * api/[...path].ts re-exports the output, and that stub is what the platform
+ * finds: the `functions` patterns in vercel.json are validated against the
+ * source tree before the build runs, so a file this script creates is not
+ * there yet to be matched.
  */
 import { build } from 'esbuild';
 import { mkdirSync } from 'node:fs';
 
-mkdirSync('api', { recursive: true });
+mkdirSync('packages/web/function', { recursive: true });
 
 const result = await build({
   entryPoints: ['packages/web/server/serverless.ts'],
-  outfile: 'api/[...path].js',
+  outfile: 'packages/web/function/serverless.js',
   bundle: true,
   platform: 'node',
   format: 'esm',
@@ -43,4 +44,4 @@ const result = await build({
 });
 
 const bytes = Object.values(result.metafile.outputs).reduce((total, o) => total + o.bytes, 0);
-console.log(`\n  api/[...path].js — ${(bytes / 1024 / 1024).toFixed(1)} MB\n`);
+console.log(`\n  packages/web/function/serverless.js — ${(bytes / 1024 / 1024).toFixed(1)} MB\n`);

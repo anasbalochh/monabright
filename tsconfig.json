@@ -28,9 +28,12 @@
     },
     "baseUrl": "."
   },
-  "include": ["packages/**/*.ts", "apps/**/*.ts", "tests/**/*.ts", "api/**/*.ts"],
+  "include": ["packages/**/*.ts", "apps/**/*.ts", "tests/**/*.ts"],
   // packages/web is a browser app and carries its own tsconfig — DOM types,
   // JSX, bundler resolution. Typechecked by `npm run typecheck` inside that
   // package rather than here, so the Node build stays free of DOM globals.
-  "exclude": ["node_modules", "**/dist", "packages/web"]
+  // api/ holds one line that re-exports the built bundle, which has no types
+  // of its own. What it re-exports IS typechecked: the handler is
+  // packages/web/server/serverless.ts, under that package’s own tsconfig.
+  "exclude": ["node_modules", "**/dist", "packages/web", "api"]
 }

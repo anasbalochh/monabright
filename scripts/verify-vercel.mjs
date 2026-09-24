@@ -94,7 +94,22 @@ if (pkg.type !== 'module') {
   process.exit(1);
 }
 
-const bytes = onDisk.reduce((total, file) => total + statSync(file).size, 0);
+/**
+ * The size that matters is the bundle's, not the stub's.
+ *
+ * What sits in api/ is three lines re-exporting the build output; measuring
+ * that would report 0.0 MB for ever and never notice the thing it is meant
+ * to watch.
+ */
+const bundle = 'packages/web/function/serverless.js';
+let bytes = 0;
+try {
+  bytes = statSync(bundle).size;
+} catch {
+  console.error(`\n  ${bundle} was not built, so the stub in api/ re-exports nothing.\n`);
+  process.exit(1);
+}
+
 console.log(`\n  ok — ${onDisk.length} function(s), named and loadable, ${(bytes / 1024 / 1024).toFixed(1)} MB`);
 
 /**
