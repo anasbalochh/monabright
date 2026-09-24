@@ -486,6 +486,22 @@ fine for the bundler and neither is fine for plain Node, so "it runs locally
 with tsx" proves nothing about the build. This asks the question in two
 seconds instead of in a failed deploy.
 
+### Two project settings that decide whether any of this runs
+
+**Root Directory must be the repository root.** Vercel's own detection looks
+at a monorepo, finds the Vite app in `packages/web` and offers to set the root
+there — and then `api/` and `vercel.json`, which live one level up, are both
+outside the project and neither is read. The symptom is the worst kind: the
+app loads perfectly and every `/api/` call returns 404, with nothing in the
+build log saying why.
+
+**Framework Preset: Other.** A preset overrides the build and output settings
+in `vercel.json`.
+
+If /api/ is 404 on a deployment, those two are the first thing to check, then
+the build log — it names the Serverless Functions it created, and if that
+section is missing or empty, nothing else in this file matters yet.
+
 ### What it needs in the environment
 
 | | Why |
