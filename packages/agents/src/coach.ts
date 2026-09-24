@@ -269,6 +269,29 @@ export class DiagnosisDraft {
   }
 
   /**
+   * The draft as plain data, and back again.
+   *
+   * A conversation is now kept in the database between requests — a
+   * serverless request may land on any instance, so a draft that exists only
+   * as an object in one process is a draft the next turn cannot see. What
+   * goes to the database is this, and what comes back becomes a draft again
+   * with its methods intact.
+   *
+   * Not a plain object with helper functions instead: factsCheck() and merge()
+   * are the two places that decide whether the Coach has enough to stop
+   * asking, and they belong to the thing they are deciding about.
+   */
+  toJSON(): Record<string, unknown> {
+    return this.data;
+  }
+
+  static restore(data: Record<string, unknown> | null | undefined): DiagnosisDraft {
+    const draft = new DiagnosisDraft();
+    if (data && typeof data === 'object') draft.data = data;
+    return draft;
+  }
+
+  /**
    * Are the facts in?
    *
    * The full schema requires a recommendation, but the recommendation is

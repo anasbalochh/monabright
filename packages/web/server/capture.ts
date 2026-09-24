@@ -76,14 +76,14 @@ export function publishForm(session: Session): CaptureForm | null {
 }
 
 /** The conversation a public form key belongs to. Also serves its policy pages. */
-export function sessionForFormKey(key: string): Session | undefined {
+export function sessionForFormKey(key: string): Promise<Session | undefined> {
   return sessionForKey(key);
 }
 
-function sessionForKey(key: string): Session | undefined {
+async function sessionForKey(key: string): Promise<Session | undefined> {
   const id = byKey.get(key);
   if (!id) return undefined;
-  const session = getSession(id);
+  const session = await getSession(id);
   // The session may have expired out from under the key.
   if (!session) byKey.delete(key);
   return session;
@@ -233,8 +233,8 @@ export function renderPublicForm(published: {
 }
 
 /** Demo mode's form, from the session that produced it. */
-export function renderForm(key: string): string | null {
-  const session = sessionForKey(key);
+export async function renderForm(key: string): Promise<string | null> {
+  const session = await sessionForKey(key);
   const form = session?.capture;
   if (!session || !form) return null;
   return formHtml({
@@ -251,7 +251,7 @@ export async function submitLead(
   body: Record<string, unknown>,
   meta: SubmitMeta,
 ): Promise<{ ok: boolean; error?: string; lead?: Lead }> {
-  const session = sessionForKey(key);
+  const session = await sessionForKey(key);
   const form = session?.capture;
   if (!session || !form) return { ok: false, error: 'This form is no longer available.' };
 

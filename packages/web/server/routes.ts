@@ -6,7 +6,14 @@ import {
   remedyLines,
 } from '@monabright/shared';
 import { randomUUID } from 'node:crypto';
-import { createSession, getSession, type Board, type Lead, type Session } from './sessions.js';
+import {
+  createSession,
+  getSession,
+  persist,
+  type Board,
+  type Lead,
+  type Session,
+} from './sessions.js';
 import { GREETING, scriptedTurn } from './coach-scripted.js';
 import { demoApply, planWithPreview } from './demo-build.js';
 import { liveApply, livePlan, liveReady, liveTurn, syncLiveOrg } from './coach-live.js';
@@ -61,7 +68,42 @@ export interface Reply {
 const ok = (body: unknown): Reply => ({ status: 200, body });
 const bad = (message: string, status = 400): Reply => ({ status, body: { error: message } });
 
+/**
+ * Every request, and then the conversation it changed.
+ *
+ * The routes below mutate the session in front of them — push a turn onto the
+ * history, set the approved diagnosis, move a lead — the way they always have.
+ * What is new is that a session now lives in the database between requests, so
+ * something has to write it back, and doing that here rather than in forty
+ * routes means no route can forget.
+ *
+ * Only the session the path names. A request that touches no session writes
+ * nothing, and persist() is a no-op when there is no database — which is demo
+ * mode and the test suite, where the cache is the whole store.
+ */
 export async function handle(
+  method: string,
+  path: string,
+  body: any,
+  headers: Record<string, unknown> = {},
+): Promise<Reply | null> {
+  const reply = await route(method, path, body, headers);
+
+  const named = /^\/api\/sessions\/([0-9a-f-]{36})/.exec(path);
+  if (named) await persist(named[1]!);
+
+  // A session created by this request is named in what goes back, not in the
+  // path — so it is picked up from the reply rather than guessed.
+  const created =
+    path === '/api/sessions' && method === 'POST' && reply?.body && typeof reply.body === 'object'
+      ? (reply.body as { id?: string }).id
+      : undefined;
+  if (created) await persist(created);
+
+  return reply;
+}
+
+async function route(
   method: string,
   path: string,
   body: any,
@@ -224,7 +266,7 @@ export async function handle(
     const published = await publicFormByKey(formPage[1]!);
     if (published) return html(renderPublicForm(published));
 
-    const page = renderForm(formPage[1]!);
+    const page = await renderForm(formPage[1]!);
     return page ? html(page) : html('This form is no longer available.', 404);
   }
 
@@ -245,7 +287,7 @@ export async function handle(
     const published = await publicFormByKey(policyPage[1]!);
     if (published) return html(renderPublishedPolicy(published, which));
 
-    const session = sessionForFormKey(policyPage[1]!);
+    const session = await sessionForFormKey(policyPage[1]!);
     if (!session) return html('This page is no longer available.', 404);
     return html(renderPolicy(session, which, policyPage[1]!).html);
   }
@@ -343,7 +385,7 @@ export async function handle(
   const match = /^\/api\/sessions\/([0-9a-f-]{36})(\/[a-z]+)?$/.exec(path);
   if (!match) return null;
 
-  const session = getSession(match[1]!);
+  const session = await getSession(match[1]!);
   if (!session) return bad('That conversation has expired. Start a new one.', 404);
   const action = match[2] ?? '';
 

@@ -43,9 +43,20 @@ export function userClient(accessToken: string): SupabaseClient {
   });
 }
 
-// Deliberately module-private. Never exported.
+/**
+ * The service-role client.
+ *
+ * Exported to this PACKAGE and no further: index.ts names what leaves, and
+ * this is not on that list. The session store next door needs it — a session
+ * is addressed by an id that arrives before we know which org it belongs to,
+ * so it cannot go through OrgDb — and moving that code in here to keep the
+ * client a local would make one long file out of two clear ones.
+ *
+ * Nothing outside packages/db can reach it, which is the property that
+ * matters: OrgDb stays the only database surface worker code is given.
+ */
 let service: SupabaseClient | null = null;
-function serviceClient(): SupabaseClient {
+export function serviceClient(): SupabaseClient {
   if (!service) {
     service = createClient(url(), requireEnv('SUPABASE_SERVICE_ROLE_KEY'), {
       auth: { persistSession: false, autoRefreshToken: false },

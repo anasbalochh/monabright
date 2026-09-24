@@ -520,6 +520,32 @@ section is missing or empty, nothing else in this file matters yet.
 link says `localhost` captures nothing, and a carrier reviewing the campaign
 opens the Privacy Policy from that same URL.
 
+### Conversations outlive the process
+
+A Coach session used to live in a Map inside the server. That is correct for
+one long-running process and fatal on a serverless host: each request may land
+on a fresh instance, so the session created by `POST /api/sessions` is not
+there when the next turn arrives — and the owner is told "that conversation has
+expired" while answering question four, with nothing wrong and nothing logged.
+
+So a session is a row in `coach_sessions`: the history, the diagnosis draft
+being assembled, the plan, the board, written as one document because it is
+read and written as one. The Map is still there as a per-instance cache in
+front of it, and `handle()` writes the session back once per request, so the
+routes go on mutating the object in front of them and none of them has to
+remember to save.
+
+Demo mode and the test suite keep the old behaviour exactly — no database is
+configured, so nothing is written and the cache is the whole store. That is
+not a concession to tests: demo mode has no database by design.
+
+Two things to know about it. Writes are last-one-wins, which is right for a
+conversation that is one person answering questions and would not be for
+something two people edit at once. And the voice channel's own lookups — the
+Vapi call-id map and the browser grant table — are still per-instance, so
+voice needs the same treatment before it runs on a serverless host. It is not
+on that path today; there are no Vapi credentials.
+
 ### The three clocks
 
 `supabase/schedule.sql` schedules them, from pg_cron in the database rather

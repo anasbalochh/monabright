@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { readSession, writeSession, type StoredSession } from '@monabright/db';
 import { DiagnosisDraft } from '@monabright/agents';
 import type { BuildPlan, Diagnosis, Effect } from '@monabright/shared';
 
@@ -94,10 +95,34 @@ export interface Session {
   callTranscript?: string;
 }
 
+/**
+ * Where a conversation is kept.
+ *
+ * It used to be this Map and nothing else, which was honest for one
+ * long-running server and fatal on a serverless host: each request may land on
+ * a fresh instance, so the session created by POST /api/sessions is not there
+ * when the next turn arrives. The owner is told "that conversation has
+ * expired" while answering question four, with nothing wrong and nothing
+ * logged.
+ *
+ * So the Map is now a per-instance cache in front of a table. A miss loads
+ * from the database; every mutation is written back at the end of the request
+ * by `persist()`, which routes.ts calls once for whichever session the path
+ * named.
+ *
+ * Demo mode and the test suite keep the old behaviour exactly — no database is
+ * configured, so nothing is written and the cache is the whole store. That is
+ * not a fallback bolted on for tests: demo mode has no database by design, and
+ * a scripted conversation that outlives its process is not a thing anybody
+ * needs.
+ */
 const sessions = new Map<string, Session>();
 
 /** Sessions are conversations, not accounts. An hour is generous for one. */
 const TTL_MS = 60 * 60 * 1000;
+
+/** Whether there is a database to keep conversations in. */
+const persistent = (): boolean => Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY);
 
 export function createSession(mode: Mode, channel: 'text' | 'voice'): Session {
   sweep();
@@ -128,6 +153,12 @@ const byCall = new Map<string, string>();
  * DiagnosisDraft, same draft validation — so the only thing the voice channel
  * needs is a way to find it again from Vapi's call id, which is the one
  * identifier that survives every turn of a call.
+ *
+ * This lookup is still per-instance, and so is the grant table in
+ * voice-web.ts. On one server that is correct; on a serverless host the voice
+ * channel needs the same treatment this file just had. It is not on the path
+ * today — there are no Vapi credentials — and half-moving it would be worse
+ * than leaving it where it plainly is.
  */
 export function sessionForCall(callId: string, mode: Mode): Session {
   sweep();
@@ -141,9 +172,88 @@ export function sessionForCall(callId: string, mode: Mode): Session {
   return session;
 }
 
-export function getSession(id: string): Session | undefined {
+/**
+ * One conversation, from this instance or from the database.
+ *
+ * Async now, which is the whole point: the answer may be a round trip away.
+ * Every caller awaits it.
+ */
+export async function getSession(id: string): Promise<Session | undefined> {
   sweep();
-  return sessions.get(id);
+  const cached = sessions.get(id);
+  if (cached) return cached;
+  if (!persistent()) return undefined;
+
+  const stored = await readSession(id);
+  if (!stored) return undefined;
+
+  const session = revive(stored);
+  sessions.set(session.id, session);
+  return session;
+}
+
+/**
+ * Writes a conversation back, if there is anywhere to write it.
+ *
+ * Called once per request, after the route has done whatever it does, so the
+ * routes themselves go on mutating the session object in front of them and
+ * nothing has to remember to save. Failing to persist must not fail the
+ * request that already succeeded — the owner has had their answer — so this
+ * reports and carries on. The cost of that is a turn that has to be retyped
+ * after an outage, which is a smaller thing than a 500 on a reply that worked.
+ */
+export async function persist(id: string): Promise<void> {
+  const session = sessions.get(id);
+  if (!session || !persistent()) return;
+
+  try {
+    await writeSession({
+      id: session.id,
+      orgId: session.orgId,
+      mode: session.mode,
+      data: toStored(session),
+      expiresAt: new Date(session.createdAt + TTL_MS),
+    });
+  } catch (err) {
+    console.error(`could not save session ${id}:`, err instanceof Error ? err.message : err);
+  }
+}
+
+/**
+ * Everything except the one field that is not data.
+ *
+ * `draft` is a DiagnosisDraft, which has methods; it goes out as its document
+ * and comes back as a draft again. Everything else on a Session is already
+ * plain, and is passed through rather than listed — a whitelist here would
+ * silently drop the next field somebody adds.
+ */
+function toStored(session: Session): Record<string, unknown> {
+  const { draft, ...rest } = session;
+  return { ...rest, draft: draft.toJSON() };
+}
+
+function revive(stored: StoredSession): Session {
+  const data = stored.data as Record<string, unknown>;
+  return {
+    ...(data as unknown as Session),
+    id: stored.id,
+    orgId: stored.orgId,
+    mode: stored.mode,
+    draft: DiagnosisDraft.restore(data.draft as Record<string, unknown>),
+  };
+}
+
+/**
+ * What a cold start does to this instance.
+ *
+ * A seam, and the only way to test the thing this file exists for without a
+ * second process: drop the conversation from the cache and ask for it again.
+ * If it does not come back from the database, the owner's next turn is
+ * "that conversation has expired" — which is exactly the bug that put the
+ * sessions in a table in the first place.
+ */
+export function forget(id: string): void {
+  sessions.delete(id);
 }
 
 function sweep(): void {

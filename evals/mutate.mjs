@@ -151,6 +151,26 @@ const MUTATIONS = [
     to: '    void reminder;',
   },
 
+  // ---------------------------------------------------------- conversations
+  {
+    name: 'a conversation is not written back, so every turn after the first is lost',
+    file: 'packages/web/server/routes.ts',
+    from: '  if (named) await persist(named[1]!);',
+    to: '  if (false) await persist(named[1]!);',
+  },
+  {
+    name: 'an expired conversation still answers',
+    file: 'packages/db/src/sessions.ts',
+    from: '  if (expiresAt <= now) return null;',
+    to: '  if (false) return null;',
+  },
+  {
+    name: 'the diagnosis draft comes back as a bare object, without its methods',
+    file: 'packages/web/server/sessions.ts',
+    from: '    draft: DiagnosisDraft.restore(data.draft as Record<string, unknown>),',
+    to: '    draft: data.draft as never,',
+  },
+
   // ------------------------------------------------------- the scheduled jobs
   {
     name: 'the cron endpoints stop being behind a secret',

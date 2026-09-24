@@ -261,6 +261,103 @@ try {
     ok('withOrg only returns this org’s rows', Array.isArray(other));
   }
 
+  // --------------------------------- a conversation that survives the process
+  //
+  // The reason this exists: sessions lived in a Map inside the server process.
+  // On one long-running server that is correct. On a serverless host each
+  // request may land on a fresh instance, so the session created by POST
+  // /api/sessions is not there when the next turn arrives — and the owner is
+  // told "that conversation has expired" while answering question four, with
+  // nothing wrong and nothing logged.
+  {
+    const { createSession, getSession, persist, forget } = await import(
+      '../packages/web/server/sessions.js'
+    );
+    const { readSession, writeSession, deleteSession, sweepSessions } = await import(
+      '@monabright/db'
+    );
+
+    const session = createSession('live', 'text');
+    session.orgId = orgId;
+    session.history.push({ role: 'assistant', content: 'What are you finding hardest?', at: Date.now() });
+    session.history.push({ role: 'user', content: 'Leads go cold before I call them back.', at: Date.now() });
+    session.draft.merge({ practice: { yearsWriting: 6 }, business: { legalName: 'ZZ Executor Test LLC' } });
+    session.stage = 'diagnosed';
+
+    await persist(session.id);
+
+    // Everything this instance knew, gone — which is what a cold start is.
+    forget(session.id);
+
+    const back = await getSession(session.id);
+    ok('a conversation survives a cold start', Boolean(back), back ? '' : 'it did not come back');
+    ok('with both turns of it', back?.history.length === 2, `${back?.history.length} turns`);
+    ok('in the right order', back?.history[1]?.content.includes('go cold') === true);
+    ok('and where it had got to', back?.stage === 'diagnosed', back?.stage);
+
+    /**
+     * The draft is the one field that is not plain data — it has methods, and
+     * factsCheck() is what decides whether the Coach may stop asking. A draft
+     * that came back as a bare object would throw on the next turn.
+     */
+    const draft = back?.draft.get() as { practice?: { yearsWriting?: number } } | undefined;
+    ok('the diagnosis draft comes back as a draft', typeof back?.draft.factsCheck === 'function');
+    ok('with what had been gathered', draft?.practice?.yearsWriting === 6, JSON.stringify(draft?.practice));
+    ok('and it still knows what is missing', back?.draft.factsCheck().ok === false);
+
+    // A second turn on the revived session, persisted again.
+    back!.history.push({ role: 'user', content: 'Mostly IUL.', at: Date.now() });
+    await persist(session.id);
+    forget(session.id);
+    ok('and it can be carried on', (await getSession(session.id))?.history.length === 3);
+
+    /**
+     * Expiry is checked on read, not left to the sweep. A row past its hour
+     * must not answer whether or not anything has got round to deleting it —
+     * otherwise a session's lifetime is "until somebody runs the cleanup".
+     */
+    const stale = await getSession(session.id);
+    await writeSession({
+      id: stale!.id,
+      orgId,
+      mode: 'live',
+      data: { history: [] },
+      expiresAt: new Date(Date.now() - 60_000),
+    });
+    forget(stale!.id);
+    ok('an expired conversation does not answer', (await readSession(stale!.id)) === null);
+    ok('and neither does the store in front of it', (await getSession(stale!.id)) === undefined);
+
+    /**
+     * And nothing has to remember to save.
+     *
+     * The routes mutate the session in front of them the way they always did;
+     * handle() writes back whichever session the path named. Without that the
+     * conversation is kept perfectly — as it was when it was created — and
+     * every turn after the first is lost.
+     */
+    {
+      const { handle } = await import('../packages/web/server/routes.js');
+      const fresh = createSession('live', 'text');
+      fresh.orgId = orgId;
+      fresh.history.push({ role: 'assistant', content: 'Where do your leads come from?', at: Date.now() });
+
+      // A read, not a write — and it still has to be written back, because the
+      // request before it may have been the one that changed something.
+      await handle('GET', `/api/sessions/${fresh.id}`, null, {});
+      forget(fresh.id);
+
+      const kept = await getSession(fresh.id);
+      ok('the request itself writes it back', kept?.history.length === 1, `${kept?.history.length ?? 0} turns`);
+      await deleteSession(fresh.id);
+    }
+
+    const swept = await sweepSessions();
+    ok('the sweep clears what has expired', swept >= 1, `${swept} removed`);
+
+    await deleteSession(session.id);
+  }
+
   // ------------------------------------------------- the board, from the DB
   //
   // The gap this closes: applyPlan wrote pipelines and stages to Postgres and

@@ -109,7 +109,10 @@ function sweep(now: number): void {
   if (now - lastSweep < 60_000) return;
   lastSweep = now;
   for (const [token, grant] of grants) {
-    if (grant.expiresAt <= now || !getSession(grant.sessionId)) grants.delete(token);
+    // Expiry only. Whether the session is still there is asked on use,
+    // where the answer can be awaited; a grant that outlives its session by
+    // a minute grants nothing, because the lookup below refuses it.
+    if (grant.expiresAt <= now) grants.delete(token);
   }
 }
 
@@ -130,10 +133,10 @@ function mint(session: Session): { token: string; expiresAt: number } {
  * expired and whose call has not ended. Vapi's webhook passes `live: false`,
  * because a report about a finished call is exactly what a closed grant is for.
  */
-function resolve(
+async function resolve(
   token: string,
   { live = true }: { live?: boolean } = {},
-): { session: Session; grant: Grant } | null {
+): Promise<{ session: Session; grant: Grant } | null> {
   const grant = grants.get(token);
   if (!grant) return null;
   if (grant.expiresAt <= Date.now()) {
@@ -142,7 +145,7 @@ function resolve(
   }
   if (live && grant.closedAt) return null;
 
-  const session = getSession(grant.sessionId);
+  const session = await getSession(grant.sessionId);
   if (!session) {
     grants.delete(token);
     return null;
@@ -253,7 +256,7 @@ export function webAssistant(token: string, greeting: string): Record<string, un
  * one.
  */
 export async function webWebhook(token: string, body: any): Promise<VoiceReply> {
-  const found = resolve(token, { live: false });
+  const found = await resolve(token, { live: false });
   if (!found) return { status: 401, body: { error: 'Unknown or expired voice session.' } };
 
   const message = body?.message ?? {};
@@ -347,7 +350,7 @@ export async function grantWebCall(
     };
   }
 
-  const session = getSession(sessionId);
+  const session = await getSession(sessionId);
   if (!session) {
     return { ok: false, status: 404, error: 'That conversation has expired. Start a new one.' };
   }
@@ -397,7 +400,7 @@ export async function endWebCall(
   sessionId: string,
   reportedSeconds: number,
 ): Promise<{ ok: boolean; seconds: number; costUsd: number; endedReason: string | null }> {
-  const session = getSession(sessionId);
+  const session = await getSession(sessionId);
   if (!session) return { ok: false, seconds: 0, costUsd: 0, endedReason: null };
 
   const entry = [...grants].find(([, g]) => g.sessionId === sessionId);
@@ -463,7 +466,7 @@ const BACKCHANNEL = ['Mm-hm.', 'Right.', 'Okay.', 'Got it.'];
  * the turn runs past the point where a person would have said something.
  */
 export async function webCompletion(token: string, body: any): Promise<VoiceReply> {
-  const found = resolve(token);
+  const found = await resolve(token);
   if (!found) {
     return { status: 401, body: { error: 'That voice session has expired. Start a new one.' } };
   }
