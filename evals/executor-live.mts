@@ -296,6 +296,7 @@ try {
 
     const bad = await moveLead(orgId, withOne!.leads[0]!.id, 'Not A Stage');
     ok('a stage that is not on this pipeline is refused', !bad.ok, bad.error);
+    ok('and says so in the owner’s words', /is not a stage on this pipeline/.test(bad.error ?? ''), bad.error);
 
     // Somebody who comes back is the same person, not a second record — their
     // consent history hangs off the contact.
@@ -665,6 +666,95 @@ try {
         { provider: { name: 'x', async send() { return { providerId: 's', simulated: true }; }, async campaignStatus() { return 'approved' as const; } } },
       );
       ok('so nothing is left to send', stale.due === 0 && stale.sent === 0);
+
+      /**
+       * A reminder that actually goes out.
+       *
+       * Everything above proves reminders are laid out, moved and cancelled
+       * correctly — and not one of them had ever been SENT. Both sweeps in
+       * this file ran with nothing due, so the path from a due row through the
+       * send gate to a message row had never executed anywhere.
+       *
+       * It runs through sendSms like any other text, so it is also the first
+       * time the gate itself is exercised against a real database.
+       */
+      {
+        const provider = {
+          name: 'test',
+          async send() {
+            return { providerId: 'sim-1', simulated: true };
+          },
+          async campaignStatus() {
+            return 'approved' as const;
+          },
+        };
+
+        const soonest = new Date(Date.now() + 30 * 24 * 3600_000);
+        soonest.setUTCHours(18, 0, 0, 0); // midday where the contact is
+        const meeting = await bookAppointment(orgId, {
+          contactId: contact!.id,
+          startsAt: soonest,
+          kind: 'review',
+          timezone: 'America/Chicago',
+        });
+        ok('a meeting to remind about', meeting.ok);
+
+        // Two hours before it, which is when the second reminder is owed.
+        const justBefore = new Date(soonest.getTime() - 120 * 60_000);
+        const db = await withOrg(orgId, async (d) => d);
+
+        /**
+         * Refused twice before it is allowed, and each refusal is the product
+         * working. Taken one at a time so the reason is proved rather than
+         * assumed — a single "it was refused" would pass for either.
+         */
+        const unregistered = await sweepAppointmentsWith(db, { provider, now: () => justBefore });
+        ok('a reminder is owed two hours before', unregistered.due >= 1, `${unregistered.due} due`);
+        ok(
+          'and an unregistered org sends nothing at all',
+          unregistered.sent === 0 && unregistered.refused.campaign_not_approved! > 0,
+          JSON.stringify(unregistered.refused),
+        );
+
+        // Registered now. The reminder is still owed and still refused, for a
+        // different reason — which is the one worth knowing about: Asha ticked
+        // the marketing box on the form and not the transactional one, and an
+        // appointment reminder is transactional.
+        await db.update('orgs', orgId, { campaign_status: 'approved' });
+        const unconsented = await sweepAppointmentsWith(db, { provider, now: () => justBefore });
+        ok(
+          'and a lead who only agreed to marketing gets no appointment reminder',
+          unconsented.sent === 0 && unconsented.refused.no_consent! > 0,
+          JSON.stringify(unconsented.refused),
+        );
+
+        // The contact agreeing to be texted about their own appointment.
+        await db.insert('consents', {
+          contact_id: contact!.id,
+          channel: 'sms',
+          kind: 'transactional',
+          granted: true,
+          source: 'test',
+          text_shown: 'We may text you about appointments.',
+        });
+
+        const went = await sweepAppointmentsWith(db, { provider, now: () => justBefore });
+        ok('once they have agreed, it goes', went.sent >= 1, `sent ${went.sent}, refused ${JSON.stringify(went.refused)}`);
+
+        const texts = await db.selectMany<{ body: string; status: string; audience: string | null }>(
+          'messages',
+          { status: 'simulated' },
+        );
+        const reminder = texts.find((m) => m.body.includes('review') || /call|meeting|Join/i.test(m.body));
+        ok('and it reached the message log', Boolean(reminder), `${texts.length} simulated`);
+
+        // The second sweep is the one that matters: sent_at is set, so a cron
+        // running every minute must not send it again.
+        const twice = await sweepAppointmentsWith(db, { provider, now: () => justBefore });
+        ok('a second sweep does not send it again', twice.sent === 0, `sent ${twice.sent}`);
+
+        await markAppointment(orgId, meeting.ok ? meeting.appointmentId : '', 'cancelled');
+      }
     }
 
     // ------------------------- sends that come round, and who they reach
@@ -750,6 +840,11 @@ try {
           ],
         });
         ok('a group filtered on a field nobody defined is refused', !unknownField.ok);
+        ok(
+          'and names the field',
+          /never_defined/.test(unknownField.failedAt?.error ?? ''),
+          unknownField.failedAt?.error?.slice(0, 90),
+        );
 
         const emptyGroup = await applyPlan(orgId, await newPlanRow(), {
           actions: [{ actionId: 'segment.create', input: { name: 'Everyone really' } }],
@@ -785,6 +880,14 @@ try {
           ],
         });
         ok('a send aimed at a group that was never built is refused', !noSuchGroup.ok);
+        // The message, not just the failure. Without this the case still
+        // passed when the check was removed — the action crashed on a null
+        // instead, which is a refusal the owner cannot act on.
+        ok(
+          'and says which group it could not find',
+          /People Who Were Never Built/.test(noSuchGroup.failedAt?.error ?? ''),
+          noSuchGroup.failedAt?.error?.slice(0, 90),
+        );
 
         const impossibleDate = await applyPlan(orgId, await newPlanRow(), {
           actions: [

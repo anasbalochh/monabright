@@ -131,7 +131,26 @@ export async function bookAppointment(
     return { ok: false, error: 'That time has already passed.' };
   }
 
-  return withOrg(orgId, async (db) => {
+  return withOrg(orgId, async (db) => bookWith(db, orgId, input, startsAt));
+}
+
+/**
+ * The bodies, against an already-scoped handle.
+ *
+ * Separated the way the sequence runner and both sweeps are, and for the same
+ * two reasons: it is the only way to test what these do without a database
+ * behind them, and it keeps the org scoping in exactly one place. Mutation
+ * testing found the reason it matters — every rule about which reminders
+ * survive a reschedule and which are cancelled by a no-show was unreachable
+ * from any test, and the whole suite passed with them removed.
+ */
+export async function bookWith(
+  db: OrgDb,
+  orgId: string,
+  input: BookInput,
+  startsAt: Date,
+): Promise<{ ok: true; appointmentId: string; reminders: number } | { ok: false; error: string }> {
+  {
     const contact = await db.selectOne<{ id: string; timezone: string }>('contacts', {
       id: input.contactId,
     });
@@ -154,7 +173,7 @@ export async function bookAppointment(
     );
 
     return { ok: true as const, appointmentId: appointment.id, reminders };
-  });
+  }
 }
 
 /**
@@ -173,7 +192,16 @@ export async function rescheduleAppointment(
   if (Number.isNaN(when.getTime())) return { ok: false, error: 'That is not a time I can read.' };
   if (when.getTime() < Date.now()) return { ok: false, error: 'That time has already passed.' };
 
-  return withOrg(orgId, async (db) => {
+  return withOrg(orgId, async (db) => rescheduleWith(db, orgId, appointmentId, when));
+}
+
+export async function rescheduleWith(
+  db: OrgDb,
+  orgId: string,
+  appointmentId: string,
+  when: Date,
+): Promise<{ ok: boolean; moved?: number; error?: string }> {
+  {
     const appointment = await db.selectOne<AppointmentRow>('appointments', { id: appointmentId });
     if (!appointment) return { ok: false, error: 'No such appointment.' };
     if (appointment.status !== 'scheduled') {
@@ -195,7 +223,7 @@ export async function rescheduleAppointment(
     });
 
     return { ok: true, moved };
-  });
+  }
 }
 
 /**
@@ -213,7 +241,15 @@ export async function markAppointment(
   appointmentId: string,
   status: 'showed' | 'no_show' | 'cancelled',
 ): Promise<{ ok: boolean; cancelledReminders?: number; error?: string }> {
-  return withOrg(orgId, async (db) => {
+  return withOrg(orgId, async (db) => markWith(db, appointmentId, status));
+}
+
+export async function markWith(
+  db: OrgDb,
+  appointmentId: string,
+  status: 'showed' | 'no_show' | 'cancelled',
+): Promise<{ ok: boolean; cancelledReminders?: number; error?: string }> {
+  {
     const appointment = await db.selectOne<AppointmentRow>('appointments', { id: appointmentId });
     if (!appointment) return { ok: false, error: 'No such appointment.' };
 
@@ -243,12 +279,16 @@ export async function markAppointment(
     });
 
     return { ok: true, cancelledReminders: pending.length };
-  });
+  }
 }
 
 /** What is booked, soonest first. */
 export async function appointmentsFor(orgId: string): Promise<Appointment[]> {
-  return withOrg(orgId, async (db) => {
+  return withOrg(orgId, async (db) => appointmentsWith(db));
+}
+
+export async function appointmentsWith(db: OrgDb): Promise<Appointment[]> {
+  {
     const rows = await db.selectMany<AppointmentRow>('appointments', {});
     if (!rows.length) return [];
 
@@ -286,5 +326,5 @@ export async function appointmentsFor(orgId: string): Promise<Appointment[]> {
           })),
       }))
       .sort((a, b) => new Date(a.startsAt).getTime() - new Date(b.startsAt).getTime());
-  });
+  }
 }

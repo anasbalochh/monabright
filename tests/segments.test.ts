@@ -20,7 +20,7 @@ interface Tables {
   triggers?: Record<string, unknown>[];
 }
 
-function stubDb(tables: Tables) {
+function stubDb(tables: Tables, due: { contact_id: string; occurrence: string }[] = []) {
   const fired = new Set<string>();
   const enrolled: Record<string, unknown>[] = [];
 
@@ -36,7 +36,10 @@ function stubDb(tables: Tables) {
       );
     },
     async rpcForOrg() {
-      return [];
+      // What the database answers for a DATED trigger. Not empty by default
+      // in the stage-change case: a stub that says "nobody is due" makes the
+      // skip look load-bearing when it is not.
+      return due;
     },
     async insert(table: string, row: Record<string, unknown>) {
       if (table === 'trigger_fires') {
@@ -187,6 +190,10 @@ describe('a send that comes round on a calendar', () => {
     const after = await sweepWith(db, new Date('2026-12-25T21:00:00Z'));
     expect(fired.size).toBe(2);
     expect(after.alreadyFired).toBe(2);
+    // The year, and the year alone. Keyed by the date instead, the run-twice
+    // case above would still pass while next Christmas never fired again —
+    // a bug that takes twelve months to show itself.
+    for (const key of fired) expect(key.endsWith(':2026')).toBe(true);
   });
 
   it('and by the ISO week when it is weekly, so two Tuesdays are two sends', async () => {
@@ -219,9 +226,28 @@ describe('a send that comes round on a calendar', () => {
   });
 
   it('a stage trigger is left to the stage change, not fired once a day forever', async () => {
+    /**
+     * The database is told somebody IS due — which is what it would answer if
+     * the sweep asked. The point of the case is that the sweep must not ask:
+     * a stage trigger fires when the stage changes, and sweeping it as well
+     * would re-run every no-show recovery once a day, forever.
+     */
     const stage = { ...CHRISTMAS, kind: 'stage_change', segment_id: null };
-    const { db, fired } = stubDb({ triggers: [stage], contacts: CONTACTS });
+    const { db, fired } = stubDb({ triggers: [stage], contacts: CONTACTS }, [
+      { contact_id: 'c2', occurrence: '2026-12-25' },
+    ]);
     await sweepWith(db, new Date('2026-12-25T18:00:00Z'));
     expect(fired.size).toBe(0);
+  });
+
+  it('and a dated trigger does ask, so the two are not both skipped', async () => {
+    // The other half of the case above. Without this, a mutation that skipped
+    // every trigger kind would pass.
+    const dated = { ...CHRISTMAS, kind: 'birthday', segment_id: null };
+    const { db, fired } = stubDb({ triggers: [dated], contacts: CONTACTS }, [
+      { contact_id: 'c2', occurrence: '2026' },
+    ]);
+    await sweepWith(db, new Date('2026-06-01T18:00:00Z'));
+    expect(fired.size).toBe(1);
   });
 });
