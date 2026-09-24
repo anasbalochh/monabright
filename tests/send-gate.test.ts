@@ -25,13 +25,22 @@ interface Row {
   [key: string]: unknown;
 }
 
-function fakeDb(seed: {
-  org?: Row | null;
-  contact?: Row | null;
-  settings?: Row | null;
-  consents?: Row[];
-  messages?: Row[];
-}) {
+function fakeDb(
+  seed: {
+    org?: Row | null;
+    contact?: Row | null;
+    settings?: Row | null;
+    consents?: Row[];
+    messages?: Row[];
+  },
+  /**
+   * The same clock the code under test is given.
+   *
+   * A row has to be stamped with the time of the send that wrote it, or the
+   * pacing window — one message a second — sees rows that are not in it.
+   */
+  clock: () => Date = () => DAYTIME,
+) {
   const consents = seed.consents ?? [];
   const messages: Row[] = seed.messages ?? [];
   let n = 0;
@@ -125,7 +134,7 @@ function fakeDb(seed: {
       ) {
         throw new Error('duplicate key value violates unique constraint');
       }
-      const saved = { id: `m${++n}`, created_at: new Date().toISOString(), ...row };
+      const saved = { id: `m${++n}`, created_at: clock().toISOString(), ...row };
       messages.push(saved);
       return saved;
     },
@@ -380,15 +389,26 @@ describe('a text only leaves if every check passes', () => {
      * The key is reserved BEFORE dispatch, so the attempt that loses the
      * insert never reaches the carrier. This is what makes a redeploy in the
      * middle of a sequence safe rather than a double text.
+     *
+     * A minute apart on purpose. Sent in the same second the pacing check
+     * refuses the second one — with the same `rate_limited` answer — and the
+     * case then proves nothing about idempotency at all. It passed that way
+     * for a while, and the mutation audit is what noticed.
      */
-    const { db } = fakeDb({
-      org: ORG,
-      contact: CONTACT,
-      consents: [CONSENT('marketing', true, '2026-01-01T00:00:00Z')],
-    });
+    let at = DAYTIME;
+    const { db } = fakeDb(
+      {
+        org: ORG,
+        contact: CONTACT,
+        consents: [CONSENT('marketing', true, '2026-01-01T00:00:00Z')],
+      },
+      () => at,
+    );
     const p = provider();
-    const first = await sendSms({ db, provider: p, now: () => DAYTIME }, MSG);
-    const second = await sendSms({ db, provider: p, now: () => DAYTIME }, MSG);
+    const first = await sendSms({ db, provider: p, now: () => at }, MSG);
+
+    at = new Date(DAYTIME.getTime() + 60_000);
+    const second = await sendSms({ db, provider: p, now: () => at }, MSG);
 
     expect(first.status).toBe('simulated');
     expect(second).toEqual({ status: 'refused', reason: 'rate_limited' });
@@ -498,10 +518,15 @@ describe('the owner’s own alerts go through the same door', () => {
   });
 
   it('the same alert twice reaches the owner once', async () => {
-    const { db } = fakeDb({ org: ORG, settings: SETTINGS });
+    // A minute apart, for the reason in the message case above: sent together
+    // the pacing check answers first and the duplicate key is never reached.
+    let at = DAYTIME;
+    const { db } = fakeDb({ org: ORG, settings: SETTINGS }, () => at);
     const p = provider();
-    await notifyOwner({ db, provider: p, now: () => DAYTIME }, ALERT);
-    const again = await notifyOwner({ db, provider: p, now: () => DAYTIME }, ALERT);
+    await notifyOwner({ db, provider: p, now: () => at }, ALERT);
+
+    at = new Date(DAYTIME.getTime() + 60_000);
+    const again = await notifyOwner({ db, provider: p, now: () => at }, ALERT);
 
     expect(again).toEqual({ status: 'refused', reason: 'rate_limited' });
     expect(p.sent).toHaveLength(1);

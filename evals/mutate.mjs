@@ -69,10 +69,16 @@ const MUTATIONS = [
     to: "  if (false) return refuse(db, msg, 'campaign_not_approved');",
   },
   {
-    name: 'the idempotency key stops being reserved before dispatch',
+    name: 'a text can be sent twice when the same key is reserved twice',
     file: 'packages/messaging/src/send.ts',
-    from: "    if (isUniqueViolation(err)) return { status: 'refused', reason: 'rate_limited' };",
-    to: "    if (false) return { status: 'refused', reason: 'rate_limited' };",
+    from: "      idempotency_key: msg.idempotencyKey,\n    });\n    messageId = row.id;\n  } catch (err) {\n    if (isUniqueViolation(err))",
+    to: "      idempotency_key: msg.idempotencyKey,\n    });\n    messageId = row.id;\n  } catch (err) {\n    if (false)",
+  },
+  {
+    name: 'an owner alert can be sent twice when the same key is reserved twice',
+    file: 'packages/messaging/src/send.ts',
+    from: "      idempotency_key: alert.idempotencyKey,\n    });\n    messageId = row.id;\n  } catch (err) {\n    if (isUniqueViolation(err))",
+    to: "      idempotency_key: alert.idempotencyKey,\n    });\n    messageId = row.id;\n  } catch (err) {\n    if (false)",
   },
   {
     name: 'an owner who replied STOP is alerted anyway',
