@@ -467,14 +467,99 @@ and campaign are automated from there, and the brand is reusable — if a
 campaign fails to attach, the error says the brand already exists so nobody
 creates a second one.
 
+## Deploying
+
+One repository, one deployment: a static client and a single serverless
+function that is the whole API. `api/[...path].ts` translates a request into
+the same `handle()` the local server has always called, so what runs in
+production is the code the tests ran against rather than a second copy of it.
+
+```bash
+npm run verify:vercel   # does the function bundle? (2 seconds, no deploy)
+vercel --prod
+```
+
+`verify:vercel` exists because the workspace packages export raw TypeScript —
+`"main": "./src/index.ts"` — and their relative imports are written the way
+Node wants them, `./routes.js` pointing at a file called `routes.ts`. Both are
+fine for the bundler and neither is fine for plain Node, so "it runs locally
+with tsx" proves nothing about the build. This asks the question in two
+seconds instead of in a failed deploy.
+
+### What it needs in the environment
+
+| | Why |
+| --- | --- |
+| `ANTHROPIC_API_KEY` | the Coach and the Builder |
+| `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` | the database. Server-side only — never expose the service key to the browser |
+| `SUPABASE_ANON_KEY` | the request path, where RLS applies |
+| `INTERNAL_SECRET` | the by-hand door to the scheduled jobs |
+| `CRON_SECRET` | the platform attaches this to its own scheduled calls |
+| `PUBLIC_BASE_URL` | form links, the policy URLs a carrier opens, voice callbacks |
+| `DAILY_USD_CAP`, `ORG_DAILY_USD_CAP`, `RUN_USD_CAP` | model spend, checked after every call |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` | optional. Without them nothing reaches a carrier and every message records as simulated |
+| `VAPI_*` | optional, for browser and phone voice |
+
+`PUBLIC_BASE_URL` is the one that is easy to leave wrong. A hosted form whose
+link says `localhost` captures nothing, and a carrier reviewing the campaign
+opens the Privacy Policy from that same URL.
+
+### The three clocks
+
+`vercel.json` schedules them. They are separate because they ask different
+questions, and merging them would make one of the three wrong.
+
+| Job | Runs | Asks |
+| --- | --- | --- |
+| `/api/internal/cron/sequences` | every 5 minutes | which enrolments are owed their next step |
+| `/api/internal/cron/appointments` | every 10 minutes | is it two hours before somebody's meeting |
+| `/api/internal/cron/triggers` | daily | has anyone's date come round |
+
+Each runs **every org** from one call, because a hosted scheduler fires a URL
+and cannot pass an argument — otherwise a deployment with forty clients would
+need forty cron entries and a fortieth added by hand every time somebody signs
+up. One org failing is caught, counted and named rather than stopping the
+rest, and a run stops itself at 45 seconds and reports how many orgs it did
+not reach: being killed by the platform mid-write leaves no record of how far
+it got.
+
+They are GET requests because that is what Vercel Cron sends. A GET that texts
+every contact in every org is behind a secret for exactly that reason — the
+Bearer token from `CRON_SECRET`, or `x-internal-secret` so the same URL can be
+poked by hand with curl. **With neither configured they refuse**, rather than
+being open.
+
+> **Cron frequency is a plan limit.** Hobby allows two cron jobs, once a day
+> each — which makes the sequence runner useless, since a follow-up owed at
+> 09:01 would go out the next morning. Pro allows minute granularity. If that
+> is not wanted, `supabase/schedule.sql` drives the same three endpoints from
+> pg_cron with no such limit; it is run by hand, once, per environment.
+
+The `POST /api/internal/{run-sequences,sweep-triggers,sweep-appointments}`
+endpoints are still there and still take an `orgId`. Those are for running one
+tenant's work by hand — while debugging, or after fixing something for one
+client — which is a different job from a schedule.
+
+### What deploying does not fix
+
+Nothing reaches a real phone until a client's A2P 10DLC brand and campaign are
+approved and `TWILIO_*` is set. Until then every message records as
+`simulated`, and `sendSms` refuses anything for an org whose campaign is not
+approved — which is the product working, not a configuration error.
+
 ## What wakes the workers up
 
-Two schedules, and they are separate because they want different clocks.
+Three schedules, and they are separate because they want different clocks.
 
 | | Runs | Asks |
 | --- | --- | --- |
 | `sequence-tick` | every minute | which enrolments are owed their next step |
+| `appointment-sweep` | every few minutes | is it two hours before somebody's meeting |
 | `trigger-sweep` | hourly | whether anyone's date came round |
+
+On Vercel these are the `/api/internal/cron/*` endpoints in the Deploying
+section above, which run every org from one call. Through Supabase they are
+edge functions that poke the same app per org.
 
 Both are edge functions that poke the Node app, never workers themselves. The
 reason is the same one that shapes everything else here: `sendSms` is the

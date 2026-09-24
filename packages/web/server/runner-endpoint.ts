@@ -7,6 +7,7 @@ import {
   type SweepResult,
   type TickResult,
 } from '@monabright/messaging';
+import { allOrgIds } from '@monabright/db';
 import { liveReady } from './coach-live.js';
 
 /**
@@ -116,4 +117,105 @@ export async function sweepOrgAppointments(orgId: string): Promise<AppointmentSu
 
   const result = await sweepAppointments(orgId, { provider: messageProvider() });
   return { ok: true, orgId, ...result };
+}
+
+/**
+ * The same three jobs, for every org, from one scheduled call.
+ *
+ * A hosted scheduler fires a URL. It cannot pass an org id, and it should not
+ * have to know one — a deployment with forty clients would otherwise need
+ * forty cron entries and a fortieth one added by hand every time somebody
+ * signs up.
+ *
+ * Two things this does NOT do, both on purpose:
+ *
+ *   It does not stop at the first failure. One org with a broken row must not
+ *   silence the other thirty-nine, so a throw is caught, counted and named.
+ *
+ *   It does not run past its deadline. A serverless function is killed when
+ *   its time is up, mid-write, with no record of how far it got. So this stops
+ *   itself while it still can and reports how many orgs it did not reach —
+ *   which is a number somebody can act on, unlike a timeout.
+ */
+export interface EveryOrgSummary {
+  ok: boolean;
+  /** Orgs the run actually got to. */
+  ran: number;
+  /** Orgs it ran out of time for. Should be zero; a standing number is a problem. */
+  skipped: number;
+  /** Failures by org, so one broken tenant is visible rather than silent. */
+  failed: { orgId: string; error: string }[];
+  /** Whatever the jobs themselves counted, added up. */
+  totals: Record<string, number>;
+}
+
+/**
+ * How long a run may take before it stops itself, in milliseconds.
+ *
+ * Under the function's own ceiling — vercel.json allows sixty seconds — so
+ * that stopping is something this code decides rather than something the
+ * platform does to it mid-write.
+ */
+const DEFAULT_BUDGET_MS = 45_000;
+
+export type CronJob = 'sequences' | 'triggers' | 'appointments';
+
+/**
+ * The seams, so the two behaviours that matter can be tested without a
+ * database: that one org failing does not silence the rest, and that a run
+ * stops itself before the platform kills it. Both are invisible when they
+ * break — the first looks like a quiet tenant, the second like a slow one.
+ */
+export interface EveryOrgDeps {
+  budgetMs?: number;
+  now?: () => number;
+  list?: () => Promise<string[]>;
+  run?: (job: CronJob, orgId: string) => Promise<Record<string, unknown>>;
+}
+
+export async function everyOrg(
+  job: CronJob,
+  options: EveryOrgDeps = {},
+): Promise<EveryOrgSummary> {
+  const summary: EveryOrgSummary = { ok: true, ran: 0, skipped: 0, failed: [], totals: {} };
+
+  // Injected work is the test's, and it is not the platform's business
+  // whether live mode is configured.
+  if (!options.run && !liveReady().ok) {
+    return { ...summary, ok: false, totals: {} };
+  }
+
+  const clock = options.now ?? Date.now;
+  const deadline = clock() + (options.budgetMs ?? DEFAULT_BUDGET_MS);
+  const orgIds = await (options.list ?? allOrgIds)();
+
+  for (const orgId of orgIds) {
+    if (clock() >= deadline) {
+      summary.skipped = orgIds.length - summary.ran - summary.failed.length;
+      break;
+    }
+
+    try {
+      const result = options.run
+        ? await options.run(job, orgId)
+        : job === 'sequences'
+          ? await runSequences(orgId)
+          : job === 'triggers'
+            ? await sweepOrgTriggers(orgId)
+            : await sweepOrgAppointments(orgId);
+
+      summary.ran += 1;
+      // Added up rather than listed per org: a scheduler's log is read when
+      // something looks wrong, and "sent: 0" across the whole deployment is
+      // the line that says so.
+      for (const [key, value] of Object.entries(result)) {
+        if (typeof value === 'number') summary.totals[key] = (summary.totals[key] ?? 0) + value;
+      }
+    } catch (err) {
+      summary.ok = false;
+      summary.failed.push({ orgId, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
+  return summary;
 }

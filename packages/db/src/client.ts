@@ -67,6 +67,26 @@ export async function withOrg<T>(orgId: string, fn: (db: OrgDb) => Promise<T>): 
   return fn(new OrgDb(serviceClient(), orgId));
 }
 
+/**
+ * Which orgs exist. Identifiers only.
+ *
+ * The one unscoped read in this file, and it is deliberately the narrowest
+ * possible: a worker cannot scope itself to an org until it knows which orgs
+ * there are, and a scheduler that fires once for the whole deployment has no
+ * other way to find out. Vercel's cron cannot pass an argument, so without
+ * this every client would need their own scheduled job.
+ *
+ * It returns ids and nothing else — no names, no rows, no way to reach tenant
+ * data. Everything that follows still goes through withOrg, one org at a time.
+ * Exporting the service client instead would hand any caller the whole
+ * database, which is the thing this module exists to prevent.
+ */
+export async function allOrgIds(): Promise<string[]> {
+  const { data, error } = await serviceClient().from('orgs').select('id');
+  if (error) throw new Error(`listing orgs: ${error.message}`);
+  return (data ?? []).map((row) => String((row as { id: string }).id));
+}
+
 /** Org-scoped handle. The only database surface worker code is given. */
 export class OrgDb {
   constructor(private readonly sb: SupabaseClient, readonly orgId: string) {}

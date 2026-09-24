@@ -15,7 +15,12 @@ import { endWebCall, grantWebCall, voiceWebReady, webCompletion, webWebhook } fr
 import { publishForm, renderForm, renderPublicForm, sessionForFormKey, submitLead } from './capture.js';
 import { publicFormByKey, submitPublicLead } from './public-form.js';
 import { renderPolicy, renderPublishedPolicy } from './policy.js';
-import { runSequences, sweepOrgAppointments, sweepOrgTriggers } from './runner-endpoint.js';
+import {
+  everyOrg,
+  runSequences,
+  sweepOrgAppointments,
+  sweepOrgTriggers,
+} from './runner-endpoint.js';
 import {
   addLead,
   boardFor,
@@ -113,6 +118,41 @@ export async function handle(
    * runtime. So the scheduler — pg_cron, an edge function, a cron container —
    * does not send anything itself. It calls this.
    */
+  /**
+   * The scheduled jobs, for every org at once.
+   *
+   * Separate from the three POST endpoints above rather than replacing them,
+   * because they answer to different callers. Those take an orgId and are for
+   * running one tenant's work by hand — while debugging, or after fixing
+   * something for one client. These are what a hosted scheduler calls, and a
+   * scheduler cannot pass an argument.
+   *
+   * GET, because that is what Vercel Cron sends and it is not negotiable.
+   * That is not a licence to make them safe to browse: each one does real work
+   * and each one is behind a secret. Two are accepted — the Bearer token
+   * Vercel attaches from CRON_SECRET, and the x-internal-secret the other
+   * endpoints use, so the same URL can be poked by hand with curl.
+   */
+  const cronJob = /^\/api\/internal\/cron\/(sequences|triggers|appointments)$/.exec(path);
+  if (cronJob && (method === 'GET' || method === 'POST')) {
+    const cronSecret = process.env.CRON_SECRET;
+    const internal = process.env.INTERNAL_SECRET;
+    const bearer = String(headers['authorization'] ?? '');
+
+    const allowed =
+      (cronSecret && bearer === `Bearer ${cronSecret}`) ||
+      (internal && headers['x-internal-secret'] === internal);
+
+    // Refused when neither secret is even configured, rather than open. A
+    // deployment that forgot to set them must not expose a job that sends
+    // messages to the whole world.
+    if (!allowed) {
+      return { status: 401, body: { error: 'Bad or missing cron credentials' } };
+    }
+
+    return ok(await everyOrg(cronJob[1] as 'sequences' | 'triggers' | 'appointments'));
+  }
+
   if (path === '/api/internal/run-sequences' && method === 'POST') {
     const expected = process.env.INTERNAL_SECRET;
     if (!expected || headers['x-internal-secret'] !== expected) {

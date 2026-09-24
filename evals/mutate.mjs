@@ -151,6 +151,26 @@ const MUTATIONS = [
     to: '    void reminder;',
   },
 
+  // ------------------------------------------------------- the scheduled jobs
+  {
+    name: 'the cron endpoints stop being behind a secret',
+    file: 'packages/web/server/routes.ts',
+    from: "    if (!allowed) {",
+    to: '    if (false) {',
+  },
+  {
+    name: 'one org failing stops every other org from running',
+    file: 'packages/web/server/runner-endpoint.ts',
+    from: '      summary.failed.push({ orgId, error: err instanceof Error ? err.message : String(err) });',
+    to: '      throw err;',
+  },
+  {
+    name: 'a cron run keeps going past its deadline until the platform kills it',
+    file: 'packages/web/server/runner-endpoint.ts',
+    from: '    if (clock() >= deadline) {',
+    to: '    if (false) {',
+  },
+
   // ------------------------------------------------------------ the builder
   {
     name: 'a build no longer rolls back when a step fails',

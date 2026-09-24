@@ -1,0 +1,25 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "npm run web:build",
+  "outputDirectory": "packages/web/dist",
+  "installCommand": "npm install",
+  "framework": null,
+
+  "functions": {
+    "api/[...path].ts": {
+      "memory": 1024,
+      "maxDuration": 60
+    }
+  },
+
+  "rewrites": [
+    { "source": "/f/:path*", "destination": "/api/f/:path*" },
+    { "source": "/((?!api/).*)", "destination": "/index.html" }
+  ],
+
+  "crons": [
+    { "path": "/api/internal/cron/sequences", "schedule": "*/5 * * * *" },
+    { "path": "/api/internal/cron/appointments", "schedule": "*/10 * * * *" },
+    { "path": "/api/internal/cron/triggers", "schedule": "0 13 * * *" }
+  ]
+}
