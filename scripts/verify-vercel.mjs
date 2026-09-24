@@ -72,6 +72,33 @@ if (unmatched.length) {
   process.exit(1);
 }
 
+/**
+ * Will the function be compiled as the same kind of module as what it imports?
+ *
+ * This one shipped and took the whole app down with it. The platform does not
+ * bundle a function the way the check below does — it transpiles each file and
+ * copies them, and decides CommonJS or ES module from the `type` field of the
+ * nearest package.json to the FUNCTION. The function lives in api/ at the repo
+ * root, so that is the root package.json, which said nothing and therefore
+ * meant CommonJS. Every workspace package it imports says "type": "module".
+ *
+ *   ERR_REQUIRE_ESM: require() of ES Module .../routes.js
+ *   from /var/task/api/[...path].js not supported
+ *
+ * Every route, 500, on a build that reported success. The bundle check could
+ * not see it: bundling resolves the difference away, which is exactly why it
+ * is not the thing the platform does.
+ */
+const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+if (pkg.type !== 'module') {
+  console.error(
+    '\n  The root package.json has no "type": "module", so the function would be built as\n' +
+      '  CommonJS — and every workspace package it imports is an ES module. That deploys\n' +
+      '  green and returns 500 on every route with ERR_REQUIRE_ESM.\n',
+  );
+  process.exit(1);
+}
+
 const out = join(tmpdir(), `monabright-vercel-${Date.now()}`);
 
 try {

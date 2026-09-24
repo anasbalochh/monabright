@@ -1,6 +1,7 @@
 {
   "name": "monabright",
   "private": true,
+  "type": "module",
   "version": "0.1.0",
   "packageManager": "npm@11.6.2",
   "engines": {
