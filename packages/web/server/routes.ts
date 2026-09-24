@@ -22,6 +22,8 @@ import {
   contactForLead,
   dashboardFor,
   moveLead,
+  recordSnapshot,
+  saveTeamMember,
   scheduleFor,
   teamFor,
 } from './crm.js';
@@ -472,6 +474,60 @@ export async function handle(
   if (action === '/schedule' && method === 'GET') {
     if (session.mode !== 'live') return bad('The schedule needs live mode.', 409);
     return ok(await scheduleFor(session.orgId));
+  }
+
+  /**
+   * Adding to the roster, or correcting it.
+   *
+   * The roster was written once at build time and never again, so a team
+   * leader who recruited somebody in November had nowhere to put them. An id
+   * in the body corrects; no id adds.
+   */
+  if (action === '/team' && method === 'POST') {
+    if (session.mode !== 'live') return bad('Team tracking needs live mode.', 409);
+
+    const saved = await saveTeamMember(session.orgId, {
+      id: body?.id ? String(body.id) : undefined,
+      name: String(body?.name ?? ''),
+      contractLevel: body?.contractLevel === undefined ? null : String(body.contractLevel),
+      overridePoints:
+        body?.overridePoints === '' || body?.overridePoints === undefined || body?.overridePoints === null
+          ? null
+          : Number(body.overridePoints),
+      statesLicensed: Array.isArray(body?.statesLicensed)
+        ? body.statesLicensed.map(String)
+        : String(body?.statesLicensed ?? '')
+            .split(/[,\s]+/)
+            .filter(Boolean),
+      ceDueOn: body?.ceDueOn ? String(body.ceDueOn) : null,
+      chargebackExposureUsd: Number(body?.chargebackExposureUsd ?? 0),
+      status: body?.status === 'inactive' || body?.status === 'onboarding' ? body.status : 'active',
+    });
+    if (!saved.ok) return bad(saved.error);
+
+    const team = await teamFor(session.orgId);
+    return ok({ members: team ?? [] });
+  }
+
+  /**
+   * Today's numbers, typed in by the owner.
+   *
+   * WFG has no API, so this is where the dashboard's readings come from. Two
+   * of them a week apart is all the signals need to say whether somebody is
+   * on pace. Snapshots are append-only in the database, so a correction is a
+   * new reading rather than a rewrite.
+   */
+  if (action === '/snapshot' && method === 'POST') {
+    if (session.mode !== 'live') return bad('The dashboard needs live mode.', 409);
+
+    const metrics = body?.metrics;
+    if (!metrics || typeof metrics !== 'object') return bad('Nothing to record.');
+
+    const recorded = await recordSnapshot(session.orgId, metrics as Record<string, unknown>);
+    if (!recorded.ok) return bad(recorded.error);
+
+    const view = await dashboardFor(session.orgId);
+    return view ? ok(view) : bad('No dashboard was built.', 409);
   }
 
   if (action === '/dashboard' && method === 'GET') {

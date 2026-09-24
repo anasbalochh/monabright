@@ -501,6 +501,23 @@ button { font: inherit; }
 .reminders { margin-top: 7px; display: grid; gap: 2px; }
 .aptactions { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 9px; }
 
+/* How far along a target is. Drawn from a number computed in code — the one
+   thing on the dashboard that must never be a model's opinion. Named for what
+   it is rather than .bar, which the step indicator already uses. */
+.targetbar {
+  margin-top: 8px;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--line);
+  overflow: hidden;
+}
+.targetbar span {
+  display: block;
+  height: 100%;
+  background: var(--emerald);
+  border-radius: 3px;
+}
+
 /* ------------------------------------------------------- the way in */
 
 .orbcall {

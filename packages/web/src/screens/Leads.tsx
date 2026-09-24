@@ -1,6 +1,16 @@
 import { useEffect, useState } from 'react';
-import { api, type Appointment, type Board, type ConsentRecord, type ScheduleView } from '../api.js';
+import {
+  api,
+  type Appointment,
+  type Board,
+  type ConsentRecord,
+  type DashboardView,
+  type ScheduleView,
+  type TeamMember,
+} from '../api.js';
 import { Appointments } from './Appointments.js';
+import { Dashboard } from './Dashboard.js';
+import { Team } from './Team.js';
 
 /**
  * The lead board.
@@ -14,6 +24,36 @@ import { Appointments } from './Appointments.js';
  * grid teaches nothing on the first visit, and an unlabelled fake would be
  * worse than an empty one.
  */
+type Tab = 'board' | 'table' | 'schedule' | 'diary' | 'team' | 'dashboard';
+
+/** What each tab is, in the owner's words. */
+const HEADINGS: Record<Tab, { title: string; hint: (pipeline: string) => string }> = {
+  board: {
+    title: 'Lead tracking board',
+    hint: (p) => `The columns are the stages of “${p}” — the pipeline built from your conversation.`,
+  },
+  table: {
+    title: 'Lead tracking board',
+    hint: (p) => `Everyone in “${p}”, in one list.`,
+  },
+  schedule: {
+    title: 'What goes out on its own',
+    hint: () => 'Sends that come round on a calendar, and how many people each one reaches today.',
+  },
+  diary: {
+    title: 'Meetings',
+    hint: () => 'What is booked, and which reminders have gone out.',
+  },
+  team: {
+    title: 'Your team',
+    hint: () => 'Contract levels, licensing and CE — sorted by what needs you first.',
+  },
+  dashboard: {
+    title: 'Where you stand',
+    hint: () => 'Your own numbers, and what they say about the pace you are on.',
+  },
+};
+
 export function Leads({
   board,
   busy,
@@ -32,8 +72,10 @@ export function Leads({
 }) {
   const [name, setName] = useState('');
   const [contact, setContact] = useState('');
-  const [layout, setLayout] = useState<'board' | 'table' | 'schedule' | 'diary'>('board');
+  const [layout, setLayout] = useState<Tab>('board');
   const [appointments, setAppointments] = useState<Appointment[] | null>(null);
+  const [team, setTeam] = useState<TeamMember[] | null>(null);
+  const [dashboard, setDashboard] = useState<DashboardView | null>(null);
   const [schedule, setSchedule] = useState<ScheduleView | null>(null);
   const [scheduleError, setScheduleError] = useState('');
 
@@ -60,6 +102,22 @@ export function Leads({
       .then((r) => setAppointments(r.appointments))
       .catch((e: Error) => setScheduleError(e.message));
   }, [layout, sessionId, appointments]);
+
+  useEffect(() => {
+    if (layout !== 'team' || !sessionId || team) return;
+    api
+      .team(sessionId)
+      .then((r) => setTeam(r.members))
+      .catch((e: Error) => setScheduleError(e.message));
+  }, [layout, sessionId, team]);
+
+  useEffect(() => {
+    if (layout !== 'dashboard' || !sessionId || dashboard) return;
+    api
+      .dashboard(sessionId)
+      .then(setDashboard)
+      .catch((e: Error) => setScheduleError(e.message));
+  }, [layout, sessionId, dashboard]);
 
   function add() {
     const n = name.trim();
@@ -97,11 +155,8 @@ function Consent({ records }: { records: ConsentRecord[] }) {
     <div className="board-screen">
       <div className="board-head">
         <div>
-          <h1>Lead tracking board</h1>
-          <p className="hint">
-            The columns are the stages of “{board.pipeline}” — the pipeline built from your
-            conversation.
-          </p>
+          <h1>{HEADINGS[layout].title}</h1>
+          <p className="hint">{HEADINGS[layout].hint(board.pipeline)}</p>
         </div>
         <button className="btn plain small" onClick={onBack}>
           Back
@@ -149,6 +204,15 @@ function Consent({ records }: { records: ConsentRecord[] }) {
             </button>
             <button className={layout === 'diary' ? 'on' : ''} onClick={() => setLayout('diary')}>
               Meetings
+            </button>
+            <button className={layout === 'team' ? 'on' : ''} onClick={() => setLayout('team')}>
+              Team
+            </button>
+            <button
+              className={layout === 'dashboard' ? 'on' : ''}
+              onClick={() => setLayout('dashboard')}
+            >
+              Dashboard
             </button>
           </>
         )}
@@ -200,6 +264,10 @@ function Consent({ records }: { records: ConsentRecord[] }) {
           appointments={appointments}
           onChange={setAppointments}
         />
+      ) : layout === 'team' ? (
+        <Team sessionId={sessionId!} members={team} onChange={setTeam} />
+      ) : layout === 'dashboard' ? (
+        <Dashboard sessionId={sessionId!} view={dashboard} onChange={setDashboard} />
       ) : (
         <table className="leadtable">
           <thead>

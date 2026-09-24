@@ -533,6 +533,169 @@ async function startSequence(db: OrgDb, sequenceId: string, contactId: string): 
 }
 
 /**
+ * Adding somebody to the roster, or correcting what is on it.
+ *
+ * The roster was written once, at build time, from what the owner told the
+ * Coach — and then never again. A team leader who recruits somebody in
+ * November had nowhere to put them, and a contract level that changed was
+ * wrong forever. That is not a roster, it is a photograph.
+ *
+ * An id updates, no id inserts. Both go through the same validation, because
+ * the ways this goes wrong are the same either way: a CE date nobody can
+ * parse, a state code that is not a state, a negative exposure.
+ */
+export interface TeamMemberInput {
+  /** Present when correcting somebody already on the roster. */
+  id?: string;
+  name: string;
+  contractLevel?: string | null;
+  overridePoints?: number | null;
+  statesLicensed?: string[];
+  /** YYYY-MM-DD. ce_status is computed from it by the database, never here. */
+  ceDueOn?: string | null;
+  chargebackExposureUsd?: number;
+  status?: TeamMember['status'];
+}
+
+export async function saveTeamMember(
+  orgId: string,
+  input: TeamMemberInput,
+): Promise<{ ok: true; id: string } | { ok: false; error: string }> {
+  const name = (input.name ?? '').trim();
+  if (!name) return { ok: false, error: 'Who is this? A roster row needs a name.' };
+
+  /**
+   * The date, checked here rather than trusted.
+   *
+   * A CE date that does not parse is the whole point of the row — the status
+   * is computed from it, so a bad one makes somebody look current when they
+   * are overdue. An earlier version of this validation used a regex with its
+   * backslashes eaten, which matched the literal text "dddd-dd-dd" and no real
+   * date at all; hence both checks below rather than a pattern alone.
+   */
+  let ceDueOn: string | null = null;
+  if (input.ceDueOn) {
+    const text = String(input.ceDueOn).trim();
+    const parsed = new Date(`${text}T00:00:00Z`);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(text) || Number.isNaN(parsed.getTime())) {
+      return { ok: false, error: `"${text}" is not a date I can read. Use YYYY-MM-DD.` };
+    }
+    ceDueOn = text;
+  }
+
+  const states = (input.statesLicensed ?? [])
+    .map((s) => String(s).trim().toUpperCase())
+    .filter(Boolean);
+  const wrong = states.find((s) => !/^[A-Z]{2}$/.test(s));
+  if (wrong) return { ok: false, error: `"${wrong}" is not a two-letter state code.` };
+
+  const exposure = Number(input.chargebackExposureUsd ?? 0);
+  if (!Number.isFinite(exposure) || exposure < 0) {
+    return { ok: false, error: 'Chargeback exposure has to be a number, and not a negative one.' };
+  }
+
+  const points = input.overridePoints === null || input.overridePoints === undefined
+    ? null
+    : Number(input.overridePoints);
+  if (points !== null && !Number.isFinite(points)) {
+    return { ok: false, error: 'Override points have to be a number.' };
+  }
+
+  return withOrg(orgId, async (db) => {
+    const row = {
+      name,
+      contract_level: input.contractLevel?.trim() || null,
+      override_points: points,
+      states_licensed: states,
+      ce_due_on: ceDueOn,
+      chargeback_exposure_usd: exposure,
+      status: input.status ?? 'active',
+    };
+
+    if (input.id) {
+      // Scoped, so an id from another org finds nothing rather than updating
+      // it. The read is what turns that into an honest answer.
+      const existing = await db.selectOne<{ id: string }>('team_members', { id: input.id });
+      if (!existing) return { ok: false as const, error: 'That person is not on this roster.' };
+      await db.update('team_members', input.id, row);
+      return { ok: true as const, id: input.id };
+    }
+
+    const created = await db.insert('team_members', row);
+    return { ok: true as const, id: created.id };
+  });
+}
+
+/**
+ * Recording where the business actually stands today.
+ *
+ * Nothing wrote snapshots. The dashboard read them, computeSignals ranked
+ * them, the screen showed them — and the table was empty on day one and every
+ * day after, because the only thing that was ever going to fill it was an
+ * extraction layer that does not exist. So the dashboard was a frame around
+ * nothing.
+ *
+ * This is the honest version for a product whose IMO has no API: the owner
+ * types their numbers in. Two readings a week apart is all computeSignals
+ * needs to say whether they are on pace.
+ *
+ * Snapshots are append-only in the database — there is a policy that refuses
+ * UPDATE — so a correction is a new reading, not a rewrite. That is deliberate:
+ * a dashboard whose history can be edited is one nobody can be held to.
+ */
+export async function recordSnapshot(
+  orgId: string,
+  metrics: Record<string, unknown>,
+): Promise<{ ok: true; recorded: number } | { ok: false; error: string }> {
+  const entries = Object.entries(metrics ?? {});
+  if (!entries.length) return { ok: false, error: 'Nothing to record.' };
+
+  const numbers: Record<string, number> = {};
+  for (const [key, raw] of entries) {
+    // An empty box is "I do not have that number today", which is different
+    // from zero and must not be recorded as one.
+    if (raw === '' || raw === null || raw === undefined) continue;
+    const value = Number(raw);
+    if (!Number.isFinite(value)) {
+      return { ok: false, error: `"${raw}" is not a number I can record for ${humanKey(key)}.` };
+    }
+    numbers[key] = value;
+  }
+  if (!Object.keys(numbers).length) return { ok: false, error: 'Nothing to record.' };
+
+  return withOrg(orgId, async (db) => {
+    const dashboard = await db.selectOne<{ metrics: string[] | null }>('dashboards', {});
+    if (!dashboard) return { ok: false as const, error: 'No dashboard was built.' };
+
+    /**
+     * Only the things this dashboard tracks.
+     *
+     * A typo in a key would be stored happily and then read by nobody —
+     * computeSignals looks up targets by key, so "ponts" produces no signal
+     * and no error. Refused here, naming what is known, because a number the
+     * owner typed and cannot find again is worse than being told no.
+     */
+    const targets = await db.selectMany<{ key: string }>('targets', {});
+    const known = new Set([...(dashboard.metrics ?? []), ...targets.map((t) => t.key)]);
+    const unknown = Object.keys(numbers).filter((k) => !known.has(k));
+    if (unknown.length) {
+      return {
+        ok: false as const,
+        error: `This dashboard does not track ${unknown.join(', ')}. It tracks: ${[...known].join(', ') || '(nothing yet)'}.`,
+      };
+    }
+
+    await db.insert('snapshots', { source: 'manual', metrics: numbers });
+    return { ok: true as const, recorded: Object.keys(numbers).length };
+  });
+}
+
+/** "premiums_due" -> "premiums due". Only for error messages. */
+function humanKey(key: string): string {
+  return key.replace(/_/g, ' ');
+}
+
+/**
  * The person behind a card on the board.
  *
  * The board deals in opportunity ids — a lead's position in a pipeline — and

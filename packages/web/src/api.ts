@@ -63,6 +63,34 @@ export interface Appointment {
   reminders: AppointmentReminder[];
 }
 
+/** Somebody on the downline, as the roster holds them. */
+export interface TeamMember {
+  id: string;
+  name: string;
+  contractLevel: string | null;
+  overridePoints: number | null;
+  statesLicensed: string[];
+  ceDueOn: string | null;
+  ceStatus: 'current' | 'due_soon' | 'overdue' | 'unknown';
+  chargebackExposureUsd: number;
+  status: 'active' | 'inactive' | 'onboarding';
+}
+
+export type Signal =
+  | { kind: 'standing'; key: string; label: string; current: number; target: number; gap: number; pct: number }
+  | { kind: 'pace'; key: string; label: string; perWeek: number; weeksToTarget: number | null; weeksToDeadline: number | null; onTrack: boolean }
+  | { kind: 'change'; key: string; label: string; from: number; to: number; delta: number }
+  | { kind: 'risk'; key: string; label: string; detail: string; amount?: number };
+
+export interface DashboardView {
+  name: string;
+  source: 'manual' | 'wfg';
+  metrics: string[];
+  signals: Signal[];
+  targets: { key: string; label: string; target: number; deadline: string | null }[];
+  snapshotCount: number;
+}
+
 /** A send that comes round on a calendar, and how many people it reaches. */
 export interface ScheduledSend {
   id: string;
@@ -176,6 +204,15 @@ export const api = {
     call<{ ok: boolean } & Partial<SessionView>>(`/api/sessions/${id}/build`, {}),
   leads: (id: string) => call<Board>(`/api/sessions/${id}/leads`),
   schedule: (id: string) => call<ScheduleView>(`/api/sessions/${id}/schedule`),
+
+  team: (id: string) => call<{ members: TeamMember[] }>(`/api/sessions/${id}/team`),
+  // No id adds somebody, an id corrects them. Both give the whole roster back.
+  saveTeamMember: (id: string, member: Record<string, unknown>) =>
+    call<{ members: TeamMember[] }>(`/api/sessions/${id}/team`, member),
+
+  dashboard: (id: string) => call<DashboardView>(`/api/sessions/${id}/dashboard`),
+  recordSnapshot: (id: string, metrics: Record<string, string>) =>
+    call<DashboardView>(`/api/sessions/${id}/snapshot`, { metrics }),
 
   // Each of these returns the whole list back. Booking writes reminder rows,
   // moving a meeting moves the unsent ones, and marking a no-show deletes

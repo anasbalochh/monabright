@@ -547,6 +547,93 @@ try {
       ok('with the target the owner stated', view?.targets[0]?.target === 60, String(view?.targets[0]?.target));
       // No snapshots yet is a dashboard on its first day, not an error.
       ok('and says nothing is recorded yet rather than showing zero', view?.snapshotCount === 0);
+
+      /**
+       * And both can be changed afterwards, which is the part that was
+       * missing. The roster was written once at build time and never again —
+       * a photograph, not a roster — and nothing anywhere inserted a snapshot,
+       * so the dashboard read an empty table for ever.
+       */
+      {
+        const { saveTeamMember, recordSnapshot } = await import('../packages/web/server/crm.js');
+
+        // Somebody recruited after the build.
+        const added = await saveTeamMember(orgId, {
+          name: 'Marco Silva',
+          contractLevel: '75',
+          statesLicensed: ['tx', ' ok '],
+          ceDueOn: '2027-06-30',
+          chargebackExposureUsd: 800,
+        });
+        ok('somebody can be added to the roster later', added.ok, added.ok ? '' : added.error);
+
+        const grown = await teamFor(orgId);
+        const marco = grown?.find((m) => m.name === 'Marco Silva');
+        ok('and appears on it', Boolean(marco), `${grown?.length} members`);
+        ok('with their states tidied up', marco?.statesLicensed.join(',') === 'TX,OK', marco?.statesLicensed.join(','));
+        // Computed by the database trigger from the due date, never written here.
+        ok('and a CE status the database worked out', marco?.ceStatus === 'current', marco?.ceStatus);
+
+        // A correction, which is the other half of a roster being alive.
+        const fixed = await saveTeamMember(orgId, {
+          id: marco!.id,
+          name: 'Marco Silva',
+          contractLevel: '85',
+          ceDueOn: '2020-01-01',
+        });
+        ok('and can be corrected', fixed.ok);
+
+        const after = (await teamFor(orgId))?.find((m) => m.id === marco!.id);
+        ok('the correction sticks', after?.contractLevel === '85', after?.contractLevel ?? '');
+        ok('and the CE status is recomputed, not copied', after?.ceStatus === 'overdue', after?.ceStatus);
+        /**
+         * Overdue sorts above everybody who is not, because that is the row
+         * that needs somebody today. Not necessarily FIRST — there is already
+         * an overdue member here, and among equals the larger chargeback
+         * exposure wins, which is the right tie-break and was worth finding
+         * out by getting this assertion wrong.
+         */
+        const sorted = (await teamFor(orgId))!;
+        const marcoAt = sorted.findIndex((m) => m.id === marco!.id);
+        const firstFine = sorted.findIndex((m) => m.ceStatus !== 'overdue');
+        ok('so they sort above anybody whose CE is fine', marcoAt < firstFine, `${marcoAt} vs ${firstFine}`);
+        ok('and the top of the roster is somebody overdue', sorted[0]?.ceStatus === 'overdue', sorted[0]?.ceStatus);
+
+        const nonsense = await saveTeamMember(orgId, { name: 'Bad Date', ceDueOn: '30-06-2027' });
+        ok('a date nobody can read is refused', !nonsense.ok, nonsense.ok ? '' : nonsense.error);
+        const notAState = await saveTeamMember(orgId, { name: 'Bad State', statesLicensed: ['Texas'] });
+        ok('and so is a state that is not a state code', !notAState.ok);
+        const nameless = await saveTeamMember(orgId, { name: '   ' });
+        ok('and a row with nobody on it', !nameless.ok);
+
+        /**
+         * The dashboard's first reading. Until this existed the signals had
+         * nothing to compute from, so every dashboard showed the same empty
+         * frame whatever was built into it.
+         */
+        // The key this dashboard was actually built with, read back rather
+        // than guessed — guessing it is how this case failed the first time.
+        const metric = (await dashboardFor(orgId))!.targets[0]!.key;
+        const first = await recordSnapshot(orgId, { [metric]: 12 });
+        ok('a reading can be recorded', first.ok, first.ok ? '' : first.error);
+
+        const oneReading = await dashboardFor(orgId);
+        ok('the dashboard counts it', oneReading?.snapshotCount === 1, String(oneReading?.snapshotCount));
+        const standing = oneReading?.signals.find((sig) => sig.kind === 'standing');
+        ok('and says where they stand against the target', standing?.kind === 'standing' && standing.current === 12);
+        ok('with the gap worked out in code', standing?.kind === 'standing' && standing.gap === 48, JSON.stringify(standing));
+
+        const typo = await recordSnapshot(orgId, { ponts: 14 });
+        ok('a metric this dashboard does not track is refused', !typo.ok, typo.ok ? '' : typo.error?.slice(0, 70));
+        const words = await recordSnapshot(orgId, { [metric]: 'about twenty' });
+        ok('and so is a number that is not a number', !words.ok);
+        const blank = await recordSnapshot(orgId, { [metric]: '' });
+        // An empty box is "I do not have that today", which must not be stored
+        // as a zero — a zero would look like a week of no production.
+        ok('an empty box records nothing rather than a zero', !blank.ok);
+
+        ok('so nothing extra was written', (await dashboardFor(orgId))?.snapshotCount === 1);
+      }
     }
 
     // ------------------------------------ appointments, counting backwards
