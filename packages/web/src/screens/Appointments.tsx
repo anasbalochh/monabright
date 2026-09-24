@@ -18,11 +18,14 @@ export function Appointments({
   sessionId,
   leads,
   appointments,
+  error: loadError,
   onChange,
 }: {
   sessionId: string;
   leads: Lead[];
   appointments: Appointment[] | null;
+  /** Why the diary could not be read. */
+  error?: string;
   onChange(next: Appointment[]): void;
 }) {
   const [leadId, setLeadId] = useState('');
@@ -95,6 +98,7 @@ export function Appointments({
     );
   }
 
+  if (loadError) return <p className="noconsent">{loadError}</p>;
   if (!appointments) return <p className="emptycol">Reading the diary…</p>;
 
   const now = Date.now();

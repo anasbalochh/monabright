@@ -77,7 +77,16 @@ export function Leads({
   const [team, setTeam] = useState<TeamMember[] | null>(null);
   const [dashboard, setDashboard] = useState<DashboardView | null>(null);
   const [schedule, setSchedule] = useState<ScheduleView | null>(null);
-  const [scheduleError, setScheduleError] = useState('');
+  /**
+   * Whatever the open tab failed to load.
+   *
+   * One piece of state for all of them, cleared when the tab changes. It used
+   * to be the Schedule tab's alone, which meant a roster or a dashboard that
+   * failed to load — "No dashboard was built" is the ordinary case — showed
+   * "Reading the dashboard…" for ever, with the reason sitting in a variable
+   * nothing rendered.
+   */
+  const [loadError, setLoadError] = useState('');
 
   /**
    * Loaded when the tab is opened, not with the board.
@@ -90,7 +99,7 @@ export function Leads({
     api
       .schedule(sessionId)
       .then(setSchedule)
-      .catch((e: Error) => setScheduleError(e.message));
+      .catch((e: Error) => setLoadError(e.message));
   }, [layout, sessionId, schedule]);
 
   // The diary, on the same terms. Every action on it returns the whole list,
@@ -100,15 +109,19 @@ export function Leads({
     api
       .appointments(sessionId)
       .then((r) => setAppointments(r.appointments))
-      .catch((e: Error) => setScheduleError(e.message));
+      .catch((e: Error) => setLoadError(e.message));
   }, [layout, sessionId, appointments]);
+
+  useEffect(() => {
+    setLoadError('');
+  }, [layout]);
 
   useEffect(() => {
     if (layout !== 'team' || !sessionId || team) return;
     api
       .team(sessionId)
       .then((r) => setTeam(r.members))
-      .catch((e: Error) => setScheduleError(e.message));
+      .catch((e: Error) => setLoadError(e.message));
   }, [layout, sessionId, team]);
 
   useEffect(() => {
@@ -116,7 +129,7 @@ export function Leads({
     api
       .dashboard(sessionId)
       .then(setDashboard)
-      .catch((e: Error) => setScheduleError(e.message));
+      .catch((e: Error) => setLoadError(e.message));
   }, [layout, sessionId, dashboard]);
 
   function add() {
@@ -256,18 +269,19 @@ function Consent({ records }: { records: ConsentRecord[] }) {
           })}
         </div>
       ) : layout === 'schedule' ? (
-        <Schedule view={schedule} error={scheduleError} />
+        <Schedule view={schedule} error={loadError} />
       ) : layout === 'diary' ? (
         <Appointments
           sessionId={sessionId!}
           leads={board.leads}
           appointments={appointments}
+          error={loadError}
           onChange={setAppointments}
         />
       ) : layout === 'team' ? (
-        <Team sessionId={sessionId!} members={team} onChange={setTeam} />
+        <Team sessionId={sessionId!} members={team} error={loadError} onChange={setTeam} />
       ) : layout === 'dashboard' ? (
-        <Dashboard sessionId={sessionId!} view={dashboard} onChange={setDashboard} />
+        <Dashboard sessionId={sessionId!} view={dashboard} error={loadError} onChange={setDashboard} />
       ) : (
         <table className="leadtable">
           <thead>

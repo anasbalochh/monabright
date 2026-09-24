@@ -17,10 +17,13 @@ import { api, type TeamMember } from '../api.js';
 export function Team({
   sessionId,
   members,
+  error: loadError,
   onChange,
 }: {
   sessionId: string;
   members: TeamMember[] | null;
+  /** Why the roster could not be read. Usually: no roster was built. */
+  error?: string;
   onChange(next: TeamMember[]): void;
 }) {
   const [editing, setEditing] = useState<string | null>(null);
@@ -60,6 +63,9 @@ export function Team({
     }
   }
 
+  // The reason, not a spinner that never stops. "Team tracking is not set
+  // up" is an ordinary answer for a build that did not include a roster.
+  if (loadError) return <p className="noconsent">{loadError}</p>;
   if (!members) return <p className="emptycol">Reading the roster…</p>;
 
   const exposure = members.reduce((total, m) => total + m.chargebackExposureUsd, 0);

@@ -17,10 +17,13 @@ import { api, type DashboardView, type Signal } from '../api.js';
 export function Dashboard({
   sessionId,
   view,
+  error: loadError,
   onChange,
 }: {
   sessionId: string;
   view: DashboardView | null;
+  /** Why it could not be read. Usually: no dashboard was in the build. */
+  error?: string;
   onChange(next: DashboardView): void;
 }) {
   const [recording, setRecording] = useState(false);
@@ -43,6 +46,7 @@ export function Dashboard({
     }
   }
 
+  if (loadError) return <p className="noconsent">{loadError}</p>;
   if (!view) return <p className="emptycol">Reading the dashboard…</p>;
 
   // What can be recorded: the targets, plus anything else this dashboard was
