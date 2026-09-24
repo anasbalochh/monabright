@@ -16,7 +16,21 @@ import { publishForm, renderForm, renderPublicForm, sessionForFormKey, submitLea
 import { publicFormByKey, submitPublicLead } from './public-form.js';
 import { renderPolicy, renderPublishedPolicy } from './policy.js';
 import { runSequences, sweepOrgTriggers } from './runner-endpoint.js';
-import { addLead, boardFor, dashboardFor, moveLead, scheduleFor, teamFor } from './crm.js';
+import {
+  addLead,
+  boardFor,
+  contactForLead,
+  dashboardFor,
+  moveLead,
+  scheduleFor,
+  teamFor,
+} from './crm.js';
+import {
+  appointmentsFor,
+  bookAppointment,
+  markAppointment,
+  rescheduleAppointment,
+} from './appointments.js';
 import { authReady, identify, requires, signIn, signUp } from './auth.js';
 
 /**
@@ -447,6 +461,79 @@ export async function handle(
     if (session.mode !== 'live') return bad('The dashboard needs live mode.', 409);
     const view = await dashboardFor(session.orgId);
     return view ? ok(view) : bad('No dashboard was built.', 409);
+  }
+
+  /**
+   * Meetings.
+   *
+   * Live only, and not because of a policy — an appointment is rows in
+   * Postgres and the reminders that count backwards from it are more rows.
+   * Demo mode has no database, and a booking screen that forgot everything
+   * when the session expired would be the same lie the board used to tell.
+   *
+   * Every one of these returns the whole list back, so the screen replaces its
+   * state rather than patching it. Reminders move, get cancelled and disappear
+   * as a side effect of these calls, and a screen that tried to guess which
+   * ones would be wrong the first time somebody moved a meeting past one.
+   */
+  if (action === '/appointments' && method === 'GET') {
+    if (session.mode !== 'live') return bad('Appointments need live mode.', 409);
+    return ok({ appointments: await appointmentsFor(session.orgId) });
+  }
+
+  if (action === '/appointments' && method === 'POST') {
+    if (session.mode !== 'live') return bad('Appointments need live mode.', 409);
+
+    const leadId = String(body?.leadId ?? '');
+    const startsAt = String(body?.startsAt ?? '');
+    if (!leadId) return bad('Say who the meeting is with.');
+    if (!startsAt) return bad('Say when.');
+
+    // The board hands out opportunity ids; anything that messages a person
+    // needs their contact id. Crossed here, server-side, so the screen never
+    // has to hold an id it has no other use for.
+    const contact = await contactForLead(session.orgId, leadId);
+    if (!contact) return bad('That lead is not on the board.', 404);
+
+    const booked = await bookAppointment(session.orgId, {
+      contactId: contact.id,
+      startsAt,
+      kind: String(body?.kind ?? '').trim() || 'call',
+      ...(String(body?.location ?? '').trim() ? { location: String(body.location).trim() } : {}),
+    });
+    if (!booked.ok) return bad(booked.error);
+
+    return ok({ appointments: await appointmentsFor(session.orgId), reminders: booked.reminders });
+  }
+
+  if (action === '/reschedule' && method === 'POST') {
+    if (session.mode !== 'live') return bad('Appointments need live mode.', 409);
+
+    const moved = await rescheduleAppointment(
+      session.orgId,
+      String(body?.appointmentId ?? ''),
+      String(body?.startsAt ?? ''),
+    );
+    if (!moved.ok) return bad(moved.error ?? 'Could not move that meeting.');
+
+    return ok({ appointments: await appointmentsFor(session.orgId), moved: moved.moved });
+  }
+
+  if (action === '/mark' && method === 'POST') {
+    if (session.mode !== 'live') return bad('Appointments need live mode.', 409);
+
+    const status = String(body?.status ?? '');
+    if (status !== 'showed' && status !== 'no_show' && status !== 'cancelled') {
+      return bad('That is not something a meeting can be marked.');
+    }
+
+    const marked = await markAppointment(session.orgId, String(body?.appointmentId ?? ''), status);
+    if (!marked.ok) return bad(marked.error ?? 'Could not mark that meeting.');
+
+    return ok({
+      appointments: await appointmentsFor(session.orgId),
+      cancelledReminders: marked.cancelledReminders,
+    });
   }
 
   if (action === '/move' && method === 'POST') {

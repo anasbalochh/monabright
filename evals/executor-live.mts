@@ -579,6 +579,28 @@ try {
         db.selectOne<{ id: string }>('contacts', { phone: '+15551230003' }),
       );
 
+      /**
+       * The crossing the screen depends on.
+       *
+       * A card on the board is an OPPORTUNITY id — a lead's position in a
+       * pipeline — and everything that messages somebody takes a CONTACT id.
+       * Booking from the board therefore goes through contactForLead, and if
+       * that ever returned the wrong person the meeting would be booked with
+       * them and the reminders texted to them.
+       */
+      {
+        const { boardFor, contactForLead } = await import('../packages/web/server/crm.js');
+        const board = await boardFor(orgId);
+        const card = board!.leads.find((l) => l.contact === '+15551230003');
+        const behind = await contactForLead(orgId, card!.id);
+        ok('a card on the board resolves to the person behind it', behind?.id === contact!.id);
+        ok('by name, so a screen can say who it booked', behind?.name === card!.name, behind?.name);
+        ok(
+          'and a card that is not on the board resolves to nobody',
+          (await contactForLead(orgId, '00000000-0000-4000-8000-000000000000')) === null,
+        );
+      }
+
       const soon = new Date(Date.now() + 3 * 24 * 3600_000);
       const booked = await bookAppointment(orgId, {
         contactId: contact!.id,

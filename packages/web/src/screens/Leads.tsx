@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
-import { api, type Board, type ConsentRecord, type ScheduleView } from '../api.js';
+import { api, type Appointment, type Board, type ConsentRecord, type ScheduleView } from '../api.js';
+import { Appointments } from './Appointments.js';
 
 /**
  * The lead board.
@@ -31,7 +32,8 @@ export function Leads({
 }) {
   const [name, setName] = useState('');
   const [contact, setContact] = useState('');
-  const [layout, setLayout] = useState<'board' | 'table' | 'schedule'>('board');
+  const [layout, setLayout] = useState<'board' | 'table' | 'schedule' | 'diary'>('board');
+  const [appointments, setAppointments] = useState<Appointment[] | null>(null);
   const [schedule, setSchedule] = useState<ScheduleView | null>(null);
   const [scheduleError, setScheduleError] = useState('');
 
@@ -48,6 +50,16 @@ export function Leads({
       .then(setSchedule)
       .catch((e: Error) => setScheduleError(e.message));
   }, [layout, sessionId, schedule]);
+
+  // The diary, on the same terms. Every action on it returns the whole list,
+  // so this only ever runs for the first look.
+  useEffect(() => {
+    if (layout !== 'diary' || !sessionId || appointments) return;
+    api
+      .appointments(sessionId)
+      .then((r) => setAppointments(r.appointments))
+      .catch((e: Error) => setScheduleError(e.message));
+  }, [layout, sessionId, appointments]);
 
   function add() {
     const n = name.trim();
@@ -128,12 +140,17 @@ function Consent({ records }: { records: ConsentRecord[] }) {
           Table
         </button>
         {sessionId && (
-          <button
-            className={layout === 'schedule' ? 'on' : ''}
-            onClick={() => setLayout('schedule')}
-          >
-            Schedule
-          </button>
+          <>
+            <button
+              className={layout === 'schedule' ? 'on' : ''}
+              onClick={() => setLayout('schedule')}
+            >
+              Schedule
+            </button>
+            <button className={layout === 'diary' ? 'on' : ''} onClick={() => setLayout('diary')}>
+              Meetings
+            </button>
+          </>
         )}
       </div>
 
@@ -176,6 +193,13 @@ function Consent({ records }: { records: ConsentRecord[] }) {
         </div>
       ) : layout === 'schedule' ? (
         <Schedule view={schedule} error={scheduleError} />
+      ) : layout === 'diary' ? (
+        <Appointments
+          sessionId={sessionId!}
+          leads={board.leads}
+          appointments={appointments}
+          onChange={setAppointments}
+        />
       ) : (
         <table className="leadtable">
           <thead>

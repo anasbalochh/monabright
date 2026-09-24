@@ -36,6 +36,33 @@ export interface Board {
   leads: Lead[];
 }
 
+/**
+ * A meeting, and the reminders that count backwards from it.
+ *
+ * The reminders come down with the appointment rather than being fetched
+ * separately, because the question somebody asks about a booking is whether
+ * the reminder has gone yet — and that is the one thing a computed schedule
+ * could not answer.
+ */
+export interface AppointmentReminder {
+  offsetMinutes: number;
+  dueAt: string;
+  sentAt: string | null;
+  body: string;
+}
+
+export interface Appointment {
+  id: string;
+  contactId: string;
+  contactName: string;
+  startsAt: string;
+  kind: string;
+  location: string | null;
+  timezone: string;
+  status: 'scheduled' | 'showed' | 'no_show' | 'cancelled';
+  reminders: AppointmentReminder[];
+}
+
 /** A send that comes round on a calendar, and how many people it reaches. */
 export interface ScheduledSend {
   id: string;
@@ -149,6 +176,27 @@ export const api = {
     call<{ ok: boolean } & Partial<SessionView>>(`/api/sessions/${id}/build`, {}),
   leads: (id: string) => call<Board>(`/api/sessions/${id}/leads`),
   schedule: (id: string) => call<ScheduleView>(`/api/sessions/${id}/schedule`),
+
+  // Each of these returns the whole list back. Booking writes reminder rows,
+  // moving a meeting moves the unsent ones, and marking a no-show deletes
+  // them — so the screen replaces what it has instead of guessing which.
+  appointments: (id: string) =>
+    call<{ appointments: Appointment[] }>(`/api/sessions/${id}/appointments`),
+  book: (id: string, input: { leadId: string; startsAt: string; kind: string; location: string }) =>
+    call<{ appointments: Appointment[]; reminders: number }>(
+      `/api/sessions/${id}/appointments`,
+      input,
+    ),
+  reschedule: (id: string, appointmentId: string, startsAt: string) =>
+    call<{ appointments: Appointment[]; moved: number }>(`/api/sessions/${id}/reschedule`, {
+      appointmentId,
+      startsAt,
+    }),
+  markAppointment: (id: string, appointmentId: string, status: 'showed' | 'no_show' | 'cancelled') =>
+    call<{ appointments: Appointment[]; cancelledReminders: number }>(
+      `/api/sessions/${id}/mark`,
+      { appointmentId, status },
+    ),
   addLead: (id: string, name: string, contact: string) =>
     call<Board>(`/api/sessions/${id}/leads`, { name, contact }),
   moveLead: (id: string, leadId: string, stage: string) =>

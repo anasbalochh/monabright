@@ -533,6 +533,30 @@ async function startSequence(db: OrgDb, sequenceId: string, contactId: string): 
 }
 
 /**
+ * The person behind a card on the board.
+ *
+ * The board deals in opportunity ids — a lead's position in a pipeline — and
+ * everything that messages somebody deals in contact ids. Booking a meeting
+ * needs the second, and the screen only ever had the first, so the crossing is
+ * made here rather than by widening what the board hands out. A lead whose
+ * contact is gone is a broken row, not a person to book.
+ */
+export async function contactForLead(
+  orgId: string,
+  opportunityId: string,
+): Promise<{ id: string; name: string } | null> {
+  return withOrg(orgId, async (db) => {
+    const opportunity = await db.selectOne<{ contact_id: string }>('opportunities', {
+      id: opportunityId,
+    });
+    if (!opportunity) return null;
+
+    const contact = await db.selectOne<ContactRow>('contacts', { id: opportunity.contact_id });
+    return contact ? { id: contact.id, name: displayName(contact) } : null;
+  });
+}
+
+/**
  * The sends that come round, and who each one reaches.
  *
  * Here for the reason the board is here. A recurring send is provisioned into
