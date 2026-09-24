@@ -28,7 +28,7 @@
     },
     "baseUrl": "."
   },
-  "include": ["packages/**/*.ts", "apps/**/*.ts", "tests/**/*.ts"],
+  "include": ["packages/**/*.ts", "apps/**/*.ts", "tests/**/*.ts", "api/**/*.ts"],
   // packages/web is a browser app and carries its own tsconfig — DOM types,
   // JSX, bundler resolution. Typechecked by `npm run typecheck` inside that
   // package rather than here, so the Node build stays free of DOM globals.

@@ -76,12 +76,24 @@ export default async function vercel(
     }
 
     if (reply.stream) {
-      // The voice channel streams. Written through rather than buffered,
-      // because a completion that arrives all at once is a pause the caller
-      // hears.
+      /**
+       * The voice channel streams. Written through rather than buffered,
+       * because a completion that arrives all at once is a pause the caller
+       * hears.
+       *
+       * It hands us a writer rather than being an async iterable, which is
+       * worth knowing: the first version of this file iterated it, which
+       * typechecks as nothing and fails on the one endpoint nobody tests by
+       * hand. Found by putting api/ into the root tsconfig, not by reading.
+       */
       res.writeHead(reply.status, { ...(reply.headers ?? {}) });
-      for await (const chunk of reply.stream) res.write(chunk);
-      res.end();
+      try {
+        await reply.stream((chunk) => {
+          if (!res.writableEnded) res.write(chunk);
+        });
+      } finally {
+        res.end();
+      }
       return;
     }
 
