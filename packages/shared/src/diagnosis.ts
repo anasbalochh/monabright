@@ -78,6 +78,16 @@ export const Operations = z.object({
   channels: z.array(z.enum(['sms', 'email'])).default([]),
   /** When they can actually take calls, so follow-up is not scheduled into a wall. */
   workingHours: z.string().optional(),
+  /**
+   * Whether the people they follow up agreed to be contacted, as the owner
+   * understands it, and how.
+   *
+   * The interview asked this and had nowhere to write the answer — the topic
+   * looked for fields that did not exist — so it stayed "open" and Sage asked
+   * it again. Seen twice in production conversations.
+   */
+  consentCaptured: z.enum(['yes', 'no', 'unsure']).optional(),
+  consentHow: z.string().optional(),
 });
 
 /**

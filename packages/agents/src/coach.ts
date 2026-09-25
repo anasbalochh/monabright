@@ -233,6 +233,10 @@ and leading with it makes the whole conversation feel like a form.
         that consent was captured
       - whether they have taken anything like this to their own compliance desk
 
+    Record the answer in operations.consentCaptured ("yes", "no" or "unsure")
+    and how it was captured in operations.consentHow. Once it is recorded,
+    do not ask about consent again.
+
     If either is missing, say so plainly: the follow-up gets built, and it
     cannot send until consent is on record, and WFG's own guidance is to clear
     outbound automation with Compliance first (WFG-COACH-007). Do not talk
@@ -361,15 +365,11 @@ const PatchSchema = z
       .strict()
       .optional(),
     painPoints: z.array(PainPoint).optional(),
-    recommendation: z
-      .object({
-        headline: z.string().optional(),
-        rationale: z.string().optional(),
-        expectedOutcome: z.string().optional(),
-      })
-      .strict()
-      .optional(),
-    requested: Requested.partial().strict().optional(),
+    // No recommendation and no "requested" here. What gets built is decided by
+    // the judgement pass, which writes both. The conversation writing them as
+    // well was wasted output — measured at ~1,350 characters a call — and a
+    // common cause of rejected patches ("text" is not a channel), each of
+    // which made Sage write the whole thing again before answering.
     /**
      * Dotted field paths, exactly as they appear above: "business.contactName",
      * not "contactName" and not "name". A bare key here matches nothing when
@@ -384,6 +384,69 @@ export const updatePatchSchema = () => PatchSchema;
 
 /** The sections a patch may name. Used to make a rejection actionable. */
 const PATCH_SECTIONS = Object.keys(PatchSchema.shape).join(', ');
+
+/** Words a model reaches for that mean a value the schema spells differently. */
+function normalise(input: unknown): unknown {
+  const patch = structuredClone(input) as Record<string, any>;
+  const channels = patch?.operations?.channels;
+  if (Array.isArray(channels)) {
+    patch.operations.channels = channels.map((c: unknown) =>
+      /^(text|texts|texting|sms)$/i.test(String(c)) ? 'sms' : /^e-?mail$/i.test(String(c)) ? 'email' : c,
+    );
+  }
+  // Sections this call may not write are dropped quietly: the judgement pass
+  // owns them, and a model that still sends them should not lose the rest.
+  if (patch && typeof patch === 'object') {
+    delete patch.requested;
+    delete patch.recommendation;
+  }
+  return patch;
+}
+
+/**
+ * Removes the fields the schema refuses, and says which.
+ *
+ * Up to a handful of passes, because removing one bad field can reveal
+ * nothing new — each pass takes out everything the last parse named.
+ */
+export function salvage(input: unknown): { value: unknown; dropped: string[] } {
+  let value = structuredClone(input) as Record<string, any>;
+  const dropped: string[] = [];
+  for (let pass = 0; pass < 5; pass++) {
+    const parsed = PatchSchema.safeParse(value);
+    if (parsed.success) return { value, dropped };
+    let removed = false;
+    for (const issue of parsed.error.issues) {
+      // An unknown key is reported on its parent, with the key names listed.
+      const keys = (issue as { keys?: string[] }).keys;
+      const path = issue.path.slice();
+      if (keys?.length) {
+        const parent = path.reduce<any>((o, k) => (o == null ? o : o[k]), value);
+        for (const k of keys) {
+          if (parent && k in parent) {
+            delete parent[k];
+            dropped.push(`${[...path, k].join('.')}: not a field`);
+            removed = true;
+          }
+        }
+        continue;
+      }
+      // Anything else: drop the smallest thing that holds the bad value — the
+      // field itself, or the array element it sits in.
+      if (!path.length) continue;
+      const cut = typeof path[path.length - 2] === 'number' ? path.slice(0, -1) : path;
+      const parent = cut.slice(0, -1).reduce<any>((o, k) => (o == null ? o : o[k]), value);
+      const last = cut[cut.length - 1]!;
+      if (parent == null) continue;
+      if (Array.isArray(parent) && typeof last === 'number') parent.splice(last, 1);
+      else delete parent[last as string];
+      dropped.push(`${issue.path.join('.')}: ${issue.message}`);
+      removed = true;
+    }
+    if (!removed) break;
+  }
+  return { value, dropped };
+}
 
 /**
  * A cheap, separate read on whether an answer actually answered.
@@ -442,7 +505,29 @@ export function coachTools(draft: DiagnosisDraft, db?: OrgDb, ownerSaid: string[
         'paths, e.g. {"business.contactName": "high", "practice.teamSize": "assumed"}.',
       input_schema: jsonSchema(PatchSchema),
       async run(input) {
-        const parsed = PatchSchema.safeParse(input);
+        /**
+         * Keep what is right, return what is not.
+         *
+         * A patch with one bad field used to be refused whole. Seen in
+         * production: "what happens after no answer" was in the same call as
+         * a channel spelled "text", nothing was recorded, and Sage asked the
+         * question again — then wrote the entire patch out a second time
+         * before answering, which is where a 15-second turn went.
+         */
+        const { value, dropped } = salvage(normalise(input));
+        const parsed = PatchSchema.safeParse(value);
+        if (parsed.success && Object.keys(parsed.data).length) {
+          draft.merge(parsed.data as Record<string, unknown>);
+          updateCalls += 1;
+          if (dropped.length) {
+            return {
+              ok: true,
+              recorded: 'everything else in this call',
+              notRecorded: dropped,
+              note: 'Only these were left out. Do not resend the rest.',
+            };
+          }
+        }
         if (!parsed.success) {
           // Named, not thrown as a schema dump. A rejected patch loses
           // everything in it, so the model has to be able to fix it on the

@@ -66,8 +66,13 @@ export default async function vercel(
       try {
         body = JSON.parse(raw || '{}');
       } catch {
-        send(res, 400, { error: 'Body must be JSON' });
-        return;
+        // The one-click unsubscribe an inbox provider makes is form-encoded,
+        // and it must still land. Nothing else takes a non-JSON body.
+        if (!path.startsWith('/u/')) {
+          send(res, 400, { error: 'Body must be JSON' });
+          return;
+        }
+        body = {};
       }
     }
   }

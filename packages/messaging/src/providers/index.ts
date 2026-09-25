@@ -2,6 +2,7 @@ import { withOrg } from '@monabright/db';
 import type { MessageProvider } from '@monabright/shared';
 import { LogProvider } from './log.js';
 import { TwilioProvider, type OrgTwilioIds } from './twilio.js';
+import { ResendEmail, resendConfigured, unsubscribeSecret, type Sender } from './resend.js';
 
 /**
  * Which provider is in use.
@@ -14,7 +15,7 @@ import { TwilioProvider, type OrgTwilioIds } from './twilio.js';
  * defaulting to it and failing at the first send, would mean a deployment that
  * looks live and refuses every message.
  */
-export function messageProvider(): MessageProvider {
+function textProvider(): MessageProvider {
   const accountSid = process.env.TWILIO_ACCOUNT_SID;
   const authToken = process.env.TWILIO_AUTH_TOKEN;
 
@@ -62,6 +63,64 @@ async function twilioIdsForOrg(orgId: string): Promise<OrgTwilioIds | null> {
       brandSid: row.brand_id,
       campaignSid: row.campaign_id,
       customerProfileSid: row.customer_profile_sid,
+    };
+  });
+}
+
+/**
+ * Text messages from one provider, email from another.
+ *
+ * Email goes out through Resend as soon as it is configured, independent of
+ * whether a text carrier is — the owner asked for everything but Twilio to be
+ * real, and there is no reason one should wait for the other.
+ */
+export function messageProvider(): MessageProvider {
+  const base = textProvider();
+  if (!resendConfigured()) return base;
+
+  const email = new ResendEmail({
+    apiKey: process.env.RESEND_API_KEY!,
+    domain: process.env.EMAIL_DOMAIN!,
+    publicBaseUrl: process.env.PUBLIC_BASE_URL!,
+    secret: unsubscribeSecret(),
+    sender: senderForOrg,
+  });
+
+  return {
+    name: `${base.name}+resend`,
+    send: (msg) => base.send(msg),
+    sendEmail: (msg) => email.sendEmail(msg),
+    campaignStatus: (orgId) => base.campaignStatus(orgId),
+    ...(base.submitRegistration ? { submitRegistration: (s: unknown) => base.submitRegistration!(s) } : {}),
+    ...(base.registrationStatus
+      ? { registrationStatus: (b: string, c: string) => base.registrationStatus!(b, c) }
+      : {}),
+  };
+}
+
+export const sendingRealEmail = (): boolean => resendConfigured();
+
+/** Who an org's emails come from, read from what the owner confirmed. */
+async function senderForOrg(orgId: string): Promise<Sender> {
+  return withOrg(orgId, async (db) => {
+    const org = await db.selectOne<{
+      name: string | null;
+      legal_name: string | null;
+      contact_name: string | null;
+      contact_email: string | null;
+      address_line1: string | null;
+      city: string | null;
+      state: string | null;
+      postal_code: string | null;
+    }>('orgs', { id: orgId });
+    const businessName = org?.legal_name || org?.name || 'Our office';
+    return {
+      displayName: org?.contact_name || businessName,
+      replyTo: org?.contact_email ?? null,
+      businessName,
+      postalAddress: [org?.address_line1, [org?.city, org?.state].filter(Boolean).join(', '), org?.postal_code]
+        .filter(Boolean)
+        .join(', '),
     };
   });
 }

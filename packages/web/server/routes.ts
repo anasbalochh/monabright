@@ -356,6 +356,37 @@ async function route(
    *
    * The session lookup stays for demo mode, which has no database by design.
    */
+  /**
+   * Unsubscribe, from the link in every email.
+   *
+   * Recorded as an inbound STOP, which is what the send gate already reads as
+   * an opt-out on every channel — so an unsubscribe cannot be honoured on one
+   * path and missed on another. GET for the link a person clicks; POST for the
+   * one-click request an inbox provider makes on their behalf.
+   */
+  const unsub = /^\/u\/([A-Za-z0-9._-]{20,200})$/.exec(path);
+  if (unsub && (method === 'GET' || method === 'POST')) {
+    const { readUnsubscribeToken, unsubscribeSecret } = await import('@monabright/messaging');
+    const who = readUnsubscribeToken(unsub[1]!, unsubscribeSecret());
+    if (!who) return html('That unsubscribe link is not valid.', 400);
+    const { withOrg } = await import('@monabright/db');
+    await withOrg(who.orgId, (db) =>
+      db.insert('messages', {
+        contact_id: who.contactId,
+        channel: 'email',
+        direction: 'in',
+        body: 'STOP (unsubscribed by email link)',
+        status: 'received',
+        segments: 0,
+      }),
+    );
+    return html(
+      '<!doctype html><meta name="viewport" content="width=device-width"><title>Unsubscribed</title>' +
+        '<body style="font-family:system-ui;max-width:32em;margin:15vh auto;padding:0 16px;line-height:1.5">' +
+        '<h1 style="font-size:22px">You are unsubscribed.</h1><p>You will not get any more of these messages.</p></body>',
+    );
+  }
+
   const formPage = /^\/f\/([a-z0-9]{4,32})$/.exec(path);
   if (formPage && method === 'GET') {
     const published = await publicFormByKey(formPage[1]!);
@@ -649,7 +680,8 @@ async function route(
       // created" into a URL a real lead can actually arrive through.
       publishForm(session);
     }
-    return ok({ ok: result.ok, ...view(session), built: result });
+    // session.built, not result: it carries the counts and the texting hold.
+    return ok({ ok: result.ok, ...view(session), built: session.built });
   }
 
   /**
@@ -681,8 +713,34 @@ async function route(
     if (!name) return bad('A lead needs a name.');
 
     if (session.mode === 'live') {
+      /**
+       * The owner's word that this person agreed, recorded as exactly that.
+       *
+       * The row says who asserted it and when, so it is evidence of what the
+       * owner claimed rather than a forged opt-in. One row per channel and
+       * kind: follow-up is sent as marketing, reminders as transactional.
+       */
+      const agreed = (body?.agreed ?? {}) as { sms?: boolean; email?: boolean };
+      const at = Date.now();
+      const consents = (['sms', 'email'] as const)
+        .filter((channel) => agreed[channel] === true)
+        .flatMap((channel) =>
+          (['marketing', 'transactional'] as const).map((kind) => ({
+            channel,
+            kind,
+            granted: true,
+            source: 'manual:owner_attested',
+            textShown: `Recorded by the account owner: this person agreed to be contacted by ${channel === 'sms' ? 'text message' : 'email'}.`,
+            at,
+          })),
+        );
       // Two rows: the person, and their position in a pipeline. See crm.ts.
-      const added = await addLead(session.orgId, { name, contact, source: 'manual' });
+      const added = await addLead(session.orgId, {
+        name,
+        contact,
+        source: 'manual',
+        ...(consents.length ? { consents } : {}),
+      });
       if (!added.ok) return bad(added.error, added.error === 'Nothing is built yet.' ? 409 : 400);
       const board = await boardFor(session.orgId);
       return board ? ok(board) : bad('Nothing is built yet.', 409);

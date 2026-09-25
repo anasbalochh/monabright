@@ -127,7 +127,7 @@ const TOPICS: Topic[] = [
   {
     id: 'consent',
     label: 'whether the people they follow up have agreed to be contacted',
-    paths: ['requested.consentOnRecord', 'operations.consentCaptured'],
+    paths: ['operations.consentCaptured', 'operations.consentHow'],
     asks: /\b(consent|opted? in|permission|agreed to be (contacted|texted)|compliance)\b/i,
   },
   {
@@ -145,7 +145,7 @@ const TOPICS: Topic[] = [
   {
     id: 'address',
     label: 'their registered address',
-    paths: ['business.street', 'business.city', 'business.postalCode'],
+    paths: ['business.addressLine1', 'business.city', 'business.postalCode'],
     asks: /\b(address|street|zip|postal|where.*based|city)\b/i,
   },
 ];

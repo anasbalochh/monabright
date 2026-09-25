@@ -894,3 +894,10 @@ button { font: inherit; }
   font-size: 14px;
 }
 .buildlist .dim { color: var(--muted); }
+
+.addlead .agreed {
+  grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px;
+  font-size: 13px; color: var(--ink);
+}
+.addlead .agreed label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+.addlead .agreed .dim { color: var(--muted); font-size: 12px; }

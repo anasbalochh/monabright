@@ -333,8 +333,8 @@ export const api = {
       `/api/sessions/${id}/mark`,
       { appointmentId, status },
     ),
-  addLead: (id: string, name: string, contact: string) =>
-    call<Board>(`/api/sessions/${id}/leads`, { name, contact }),
+  addLead: (id: string, name: string, contact: string, agreed?: { sms: boolean; email: boolean }) =>
+    call<Board>(`/api/sessions/${id}/leads`, { name, contact, agreed }),
   moveLead: (id: string, leadId: string, stage: string) =>
     call<Board>(`/api/sessions/${id}/move`, { leadId, stage }),
 

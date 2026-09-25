@@ -66,12 +66,22 @@ export function Leads({
   busy: boolean;
   /** Only live sessions have a schedule; demo mode has no database to read. */
   sessionId?: string;
-  onAdd(name: string, contact: string): void;
+  onAdd(name: string, contact: string, agreed: { sms: boolean; email: boolean }): void;
   onMove(leadId: string, stage: string): void;
   onBack(): void;
 }) {
   const [name, setName] = useState('');
   const [contact, setContact] = useState('');
+  /**
+   * What the owner says this person agreed to.
+   *
+   * Without it a lead typed in by hand could never be followed up: the send
+   * gate needs a consent row, and only the public form wrote one. Seen in
+   * production — every follow-up for a hand-added lead refused no_consent.
+   * Unticked by default: the owner has to assert it, not untick it.
+   */
+  const [agreedSms, setAgreedSms] = useState(false);
+  const [agreedEmail, setAgreedEmail] = useState(false);
   const [layout, setLayout] = useState<Tab>('board');
   const [appointments, setAppointments] = useState<Appointment[] | null>(null);
   const [team, setTeam] = useState<TeamMember[] | null>(null);
@@ -137,7 +147,9 @@ export function Leads({
     if (!n || busy) return;
     setName('');
     setContact('');
-    onAdd(n, contact.trim());
+    setAgreedSms(false);
+    setAgreedEmail(false);
+    onAdd(n, contact.trim(), { sms: agreedSms, email: agreedEmail });
   }
 
   /**
@@ -198,6 +210,16 @@ function Consent({ records }: { records: ConsentRecord[] }) {
         <button className="btn" onClick={add} disabled={busy || !name.trim()}>
           Add lead
         </button>
+        <div className="agreed">
+          <span>They agreed to be contacted by:</span>
+          <label>
+            <input type="checkbox" checked={agreedSms} onChange={(e) => setAgreedSms(e.target.checked)} /> Text
+          </label>
+          <label>
+            <input type="checkbox" checked={agreedEmail} onChange={(e) => setAgreedEmail(e.target.checked)} /> Email
+          </label>
+          <span className="dim">Tick only what they actually agreed to. Follow-up never sends without it.</span>
+        </div>
       </div>
 
       <div className="toggle">

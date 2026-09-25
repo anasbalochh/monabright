@@ -1,6 +1,7 @@
 export { LogProvider } from './providers/log.js';
 export { TwilioProvider, TwilioError } from './providers/twilio.js';
-export { messageProvider, usingRealCarrier } from './providers/index.js';
+export { messageProvider, usingRealCarrier, sendingRealEmail } from './providers/index.js';
+export { readUnsubscribeToken, unsubscribeSecret } from './providers/resend.js';
 export * from './send.js';
 export * from './runner.js';
 export * from './triggers.js';

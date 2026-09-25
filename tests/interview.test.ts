@@ -289,8 +289,11 @@ describe('everything the Coach is asked to collect can actually be recorded', ()
     const recordable = new Set(Object.keys(patch.shape));
 
     // version and transcriptRef are set by the system, never by the Coach.
+    // recommendation and requested are written by the judgement pass, which
+    // decides what gets built; the conversation writing them too was wasted
+    // output and a common cause of rejected patches.
     const owned = Object.keys(Diagnosis.shape).filter(
-      (k) => k !== 'version' && k !== 'transcriptRef',
+      (k) => !['version', 'transcriptRef', 'recommendation', 'requested'].includes(k),
     );
 
     const unrecordable = owned.filter((k) => !recordable.has(k));

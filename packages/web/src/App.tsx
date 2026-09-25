@@ -209,9 +209,9 @@ export function App() {
   };
 
   // The board is session state like everything else, so these just replace it.
-  const addLead = (name: string, contact: string) =>
+  const addLead = (name: string, contact: string, agreed: { sms: boolean; email: boolean }) =>
     guard(async () => {
-      const board = await api.addLead(session!.id, name, contact);
+      const board = await api.addLead(session!.id, name, contact, agreed);
       setSession({ ...session!, board });
     });
 
