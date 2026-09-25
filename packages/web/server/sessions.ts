@@ -99,6 +99,8 @@ export interface Session {
    * alone does not open it; see routes.ts.
    */
   owner?: string;
+  /** When it was last used. Expiry runs from here, not from createdAt. */
+  touchedAt?: number;
   /** Vapi call id, when this conversation arrived by phone rather than typed. */
   callId?: string;
   endedAt?: number;
@@ -232,7 +234,14 @@ export async function persist(id: string): Promise<void> {
       orgId: session.orgId,
       mode: session.mode,
       data: toStored(session),
-      expiresAt: new Date(session.createdAt + TTL_MS),
+      /**
+       * An hour from the last thing done, not from when it started.
+       *
+       * It was fixed at creation, so an owner working in their CRM was told
+       * "that conversation has expired" mid-way through entering numbers on
+       * the dashboard — found in production an hour into a session.
+       */
+      expiresAt: new Date(touch(session) + TTL_MS),
     });
   } catch (err) {
     console.error(`could not save session ${id}:`, err instanceof Error ? err.message : err);
@@ -276,9 +285,15 @@ export function forget(id: string): void {
   sessions.delete(id);
 }
 
+/** Marks a session as just used and returns the time. */
+function touch(session: Session): number {
+  session.touchedAt = Date.now();
+  return session.touchedAt;
+}
+
 function sweep(): void {
   const cutoff = Date.now() - TTL_MS;
-  for (const [id, s] of sessions) if (s.createdAt < cutoff) sessions.delete(id);
+  for (const [id, s] of sessions) if ((s.touchedAt ?? s.createdAt) < cutoff) sessions.delete(id);
   // Call ids outlive nothing: drop any that no longer point at a session, or
   // the map grows for the life of the process.
   for (const [callId, id] of byCall) if (!sessions.has(id)) byCall.delete(callId);

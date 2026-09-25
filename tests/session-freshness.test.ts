@@ -57,3 +57,15 @@ describe('another instance has moved the conversation on', () => {
     expect((await getSession(s.id))!.history).toHaveLength(8);
   });
 });
+
+describe('a session in use does not expire under the owner', () => {
+  it('expiry runs from the last thing done, not from when it began — seen: "expired" mid-dashboard', async () => {
+    process.env.SUPABASE_URL = 'http://db.test';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'test';
+    const { createSession, persist } = await import('../packages/web/server/sessions.js');
+    const s = createSession('live', 'text');
+    s.createdAt = Date.now() - 2 * 60 * 60 * 1000; // started two hours ago
+    await persist(s.id);
+    expect(table.get(s.id)!.expiresAt.getTime()).toBeGreaterThan(Date.now() + 50 * 60 * 1000);
+  });
+});

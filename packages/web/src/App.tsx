@@ -91,7 +91,12 @@ export function App() {
         setSession(s);
         setScreen(saved.screen === 'leads' && !s.board ? 'plan' : saved.screen);
       })
-      .catch(() => writeResume(null));
+      .catch(() => {
+        writeResume(null);
+        // Expired, but they are signed in and were in their CRM: open it
+        // again rather than leaving them on the landing page.
+        if (saved.screen === 'leads' && account.current()) void openIfBuilt();
+      });
   }, []);
 
   /**
