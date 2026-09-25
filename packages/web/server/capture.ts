@@ -1,6 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { withOrg } from '@monabright/db';
-import { enrol } from '@monabright/messaging';
 import { liveReady } from './coach-live.js';
 import { addLead } from './crm.js';
 import { getSession, type ConsentRecord, type Lead, type Session } from './sessions.js';
@@ -330,19 +328,9 @@ export async function submitLead(
 
     if (!added.ok) return { ok: false, error: added.error };
 
-    // Enrol them even when they consented to nothing. The runner asks the
-    // send gate on every step, so an enrollment is a question rather than a
-    // promise — and if consent arrives later, the follow-up is already
-    // queued instead of needing someone to notice and start it by hand.
-    await withOrg(session.orgId, async (db) => {
-      const sequence = await db.selectOne<{ id: string }>('sequences', { active: true });
-      const contact = await db.selectOne<{ id: string }>('contacts', {
-        ...(value('phone') || value('mobile')
-          ? { phone: value('phone') || value('mobile') }
-          : { email: value('email') }),
-      });
-      if (sequence && contact) await enrol(session.orgId, sequence.id, contact.id);
-    });
+    // The follow-up is started by addLead(), even when they consented to
+    // nothing: the runner asks the send gate on every step, so an enrolment
+    // is a question rather than a promise.
 
     return { ok: true, lead: added.lead };
   }

@@ -188,24 +188,9 @@ export async function submitPublicLead(
   });
   if (!added.ok) return { ok: false, error: added.error };
 
-  /**
-   * Enrolled even when they consented to nothing.
-   *
-   * The runner asks the send gate on every step, so an enrolment is a question
-   * rather than a promise — and if consent arrives later, the follow-up is
-   * already queued instead of needing somebody to notice and start it by hand.
-   */
-  const { withOrg } = await import('@monabright/db');
-  const { enrol } = await import('@monabright/messaging');
-  await withOrg(form.orgId, async (db) => {
-    const sequence = await db.selectOne<{ id: string }>('sequences', { active: true });
-    const phone = value('phone') || value('mobile');
-    const contact = await db.selectOne<{ id: string }>(
-      'contacts',
-      phone ? { phone } : { email: value('email') },
-    );
-    if (sequence && contact) await enrol(form.orgId, sequence.id, contact.id);
-  });
+  // The follow-up is started by addLead(), even when they consented to
+  // nothing: the runner asks the send gate on every step, so an enrolment is
+  // a question rather than a promise.
 
   return { ok: true };
 }

@@ -241,3 +241,55 @@ describe('a plan over the limit is told by how much', () => {
     expect(schema.properties.actions.maxItems).toBe(20);
   });
 });
+
+describe('a plan is checked as a whole, not only action by action', () => {
+  const pipeline = { actionId: 'pipeline.create', input: { name: 'Leads', stages: ['New Lead', 'Contacted', 'No Show'] } };
+  const seq = (name: string) => ({
+    actionId: 'sequence.create',
+    input: {
+      name,
+      channel: 'sms',
+      steps: [{ delayMinutes: 0, body: 'Hi {{first_name}}, this is Tunde. Reply STOP to opt out.' }],
+    },
+  });
+  const onStage = (name: string, stage: string, sequenceName: string) => ({
+    actionId: 'trigger.create',
+    input: { name, kind: 'stage_change', onStage: stage, sequenceName },
+  });
+
+  it('a second follow-up that nothing starts is sent back — seen: three of them in one real plan', async () => {
+    const { planProblems } = await import('../packages/blocks/src/plan-checks.js');
+    const steps = [pipeline, seq('New Lead Follow-Up'), seq('No Show Recovery')].map((a) => ({
+      action: { id: a.actionId },
+      input: a.input,
+    }));
+    const problems = planProblems(steps);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatch(/"No Show Recovery" has nothing that starts it/);
+  });
+
+  it('one untriggered follow-up is fine: it is what new leads start', async () => {
+    const { planProblems } = await import('../packages/blocks/src/plan-checks.js');
+    const steps = [pipeline, seq('New Lead Follow-Up'), seq('No Show Recovery'), onStage('No show', 'No Show', 'No Show Recovery')]
+      .map((a) => ({ action: { id: a.actionId }, input: a.input }));
+    expect(planProblems(steps)).toEqual([]);
+  });
+
+  it('a trigger on a stage the pipeline does not have is sent back before the owner approves it', async () => {
+    const { planProblems } = await import('../packages/blocks/src/plan-checks.js');
+    const steps = [pipeline, seq('No Show Recovery'), onStage('No show', 'Missed', 'No Show Recovery')]
+      .map((a) => ({ action: { id: a.actionId }, input: a.input }));
+    expect(planProblems(steps).join(' ')).toMatch(/"Missed", which is not on the pipeline/);
+  });
+
+  it('a trigger for a sequence the plan never creates is sent back', async () => {
+    const { planProblems } = await import('../packages/blocks/src/plan-checks.js');
+    const steps = [pipeline, seq('A'), onStage('t', 'No Show', 'B')].map((a) => ({ action: { id: a.actionId }, input: a.input }));
+    expect(planProblems(steps).join(' ')).toMatch(/starts "B", which this plan does not create/);
+  });
+
+  it('and the Builder is told the rule before it tries', async () => {
+    const { builderSystemPrompt } = await import('../packages/agents/src/builder.js');
+    expect(builderSystemPrompt()).toMatch(/at most ONE sequence may have\s+no trigger/);
+  });
+});

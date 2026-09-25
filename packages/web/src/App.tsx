@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
-import { api, type SessionView } from './api.js';
+import { account, api, needsSignIn, type Identity, type SessionView } from './api.js';
+import { Auth } from './screens/Auth.js';
 import { Landing } from './screens/Landing.js';
 import { Talk, type VoiceMode } from './screens/Talk.js';
 import { Results } from './screens/Results.js';
 import { Plan } from './screens/Plan.js';
 import { Leads } from './screens/Leads.js';
 
-type Screen = 'landing' | 'talk' | 'results' | 'plan' | 'leads';
+type Screen = 'landing' | 'talk' | 'results' | 'plan' | 'leads' | 'auth';
 
 const STEPS: { key: Screen; label: string }[] = [
   { key: 'talk', label: 'Talk' },
@@ -21,7 +22,11 @@ export function App() {
     mode: 'live' | 'demo';
     missingEnv: string[];
     vapiWebAvailable?: boolean;
+    authAvailable?: boolean;
   } | null>(null);
+  const [identity, setIdentity] = useState<Identity | null>(account.current());
+  /** What to do once the owner has signed in, and where to go if they back out. */
+  const [afterAuth, setAfterAuth] = useState<{ reason: string; then(): void; back: Screen } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [problems, setProblems] = useState<string[]>([]);
@@ -106,11 +111,54 @@ export function App() {
       setScreen('plan');
     });
 
-  const build = () =>
+  function askToSignIn(reason: string, then: () => void, back: Screen) {
+    setAfterAuth({ reason, then, back });
+    setScreen('auth');
+  }
+
+  /**
+   * Build, into the owner's account.
+   *
+   * The CRM is written somewhere they will come back to, so on a deployment
+   * with accounts they sign in first. The server refuses a build without one
+   * regardless; asking here just means the refusal is a form, not an error.
+   */
+  const build = () => {
+    const go = () =>
+      guard(async () => {
+        try {
+          const result = await api.build(session!.id);
+          setSession(result as SessionView);
+        } catch (err) {
+          if (!needsSignIn(err)) throw err;
+          setIdentity(null);
+          askToSignIn('Your session ended. Sign in again and the build carries on.', go, 'plan');
+        }
+      });
+    if (health?.authAvailable && !account.current()) {
+      askToSignIn(
+        'Your CRM is saved to your account, so you can open it again tomorrow. One step, then it builds.',
+        go,
+        'plan',
+      );
+      return;
+    }
+    return go();
+  };
+
+  /** The CRM this account already has. */
+  const openWorkspace = () =>
     guard(async () => {
-      const result = await api.build(session!.id);
-      setSession(result as SessionView);
+      const s = await api.workspace();
+      setSession(s);
+      setScreen('leads');
     });
+
+  const signOut = () => {
+    account.signOut();
+    setIdentity(null);
+    restart();
+  };
 
   // The board is session state like everything else, so these just replace it.
   const addLead = (name: string, contact: string) =>
@@ -162,8 +210,39 @@ export function App() {
           here as well put the same sentence on the screen twice.
         */}
         {error && screen !== 'landing' && screen !== 'talk' && <span className="err">{error}</span>}
+        {health?.authAvailable && screen !== 'auth' && (
+          <span className="who">
+            {identity ? (
+              <>
+                <span>{identity.email}</span>
+                <button className="linkish" onClick={signOut}>
+                  Sign out
+                </button>
+              </>
+            ) : (
+              <button
+                className="linkish"
+                onClick={() => askToSignIn('Sign in to open the CRM you built.', openWorkspace, 'landing')}
+              >
+                Sign in
+              </button>
+            )}
+          </span>
+        )}
         <span className={`tag ${mode}`}>{mode === 'live' ? 'Live' : 'Demo'}</span>
       </header>
+
+      {screen === 'auth' && afterAuth && (
+        <Auth
+          reason={afterAuth.reason}
+          onDone={(who) => {
+            setIdentity(who);
+            setScreen(afterAuth.back);
+            afterAuth.then();
+          }}
+          onCancel={() => setScreen(afterAuth.back)}
+        />
+      )}
 
       {screen === 'landing' && (
         <Landing
@@ -172,6 +251,7 @@ export function App() {
           starting={busy}
           error={error}
           onStart={start}
+          onOpen={identity ? openWorkspace : undefined}
         />
       )}
 
@@ -220,7 +300,7 @@ export function App() {
           sessionId={session.mode === 'live' ? session.id : undefined}
           onAdd={addLead}
           onMove={moveLead}
-          onBack={() => setScreen('plan')}
+          onBack={() => setScreen(session.plan ? 'plan' : 'landing')}
         />
       )}
     </div>

@@ -278,7 +278,7 @@ export const sequenceCreate = defineAction({
       : '';
     return (
       `Create a ${toContact}-step ${channel.toUpperCase()} follow-up called "${name}"${nudges}, ` +
-      `finishing ${days} days after a lead arrives.`
+      `finishing ${days} days after it starts.`
     );
   },
   async apply(ctx, input): Promise<Effect[]> {

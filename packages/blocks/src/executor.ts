@@ -1,6 +1,7 @@
 import { Catalog, type BuildPlan, type Effect } from '@monabright/shared';
 import { withOrg, type OrgDb } from '@monabright/db';
 import { ALL_ACTIONS } from './actions.js';
+import { planProblems } from './plan-checks.js';
 
 /**
  * Applies a build plan.
@@ -30,6 +31,7 @@ export async function applyPlan(
   if (!resolved.ok) {
     return { ok: false, effects: [], failedAt: { actionId: 'plan', error: resolved.errors.join('; ') } };
   }
+
 
   return withOrg(orgId, async (db) => {
     const done: Effect[] = [];
@@ -84,9 +86,18 @@ function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-/** Plain-English summary of a plan, for the owner's approval screen. */
+/**
+ * Plain-English summary of a plan, for the owner's approval screen.
+ *
+ * Also where a whole plan is checked as a whole (plan-checks.ts). Only here,
+ * not in applyPlan: this is the path every plan an owner approves came
+ * through, and it is the only place a plan is known to be the whole build
+ * rather than an addition to one already standing.
+ */
 export function previewPlan(plan: BuildPlan): { ok: boolean; lines: string[]; errors?: string[] } {
   const resolved = catalog.resolve(plan);
   if (!resolved.ok) return { ok: false, lines: [], errors: resolved.errors };
+  const problems = planProblems(resolved.steps);
+  if (problems.length) return { ok: false, lines: [], errors: problems };
   return { ok: true, lines: resolved.steps.map((s) => s.action.preview(s.input)) };
 }

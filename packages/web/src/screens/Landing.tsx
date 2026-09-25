@@ -18,12 +18,15 @@ export function Landing({
   starting,
   error,
   onStart,
+  onOpen,
 }: {
   mode: 'live' | 'demo';
   missingEnv: string[];
   starting: boolean;
   error: string | null;
   onStart(voice: boolean): void;
+  /** Present when signed in: straight back to the CRM already built. */
+  onOpen?(): void;
 }) {
   return (
     <div className="hero">
@@ -45,9 +48,16 @@ export function Landing({
           open a settings screen.
         </p>
 
-        <button className="btn plain" onClick={() => onStart(false)} disabled={starting}>
-          Type instead
-        </button>
+        <div className="actions" style={{ justifyContent: 'center' }}>
+          <button className="btn plain" onClick={() => onStart(false)} disabled={starting}>
+            Type instead
+          </button>
+          {onOpen && (
+            <button className="btn" onClick={onOpen} disabled={starting}>
+              Open my CRM
+            </button>
+          )}
+        </div>
 
         {error && <p className="err">{error}</p>}
 

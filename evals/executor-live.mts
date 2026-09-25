@@ -440,6 +440,10 @@ try {
     });
 
     ok('a form submission lands on the board', fromForm.ok, fromForm.ok ? '' : fromForm.error);
+    // Arriving starts the new-lead follow-up: the one sequence nothing else
+    // starts. It used to be "the first active sequence", from the form only.
+    // Priya, added above, and Jordan: one each, not one each per submission.
+    ok('and starts the one follow-up nothing else starts', (await countIn('enrollments')) === 2, `${await countIn('enrollments')} enrolments`);
     ok('keeping first and last name apart', (await (async () => {
       const rows = await withOrg(orgId, (db) => db.selectMany<{ first_name: string; last_name: string }>('contacts', { phone: '+15551230002' }));
       return rows[0]?.first_name === 'Jordan' && rows[0]?.last_name === 'Smith';
@@ -487,8 +491,13 @@ try {
       );
       ok('a stage-change trigger can be created', Boolean(trigger.id));
 
+      // Every sequence now has a trigger, so arriving starts nothing.
+      const beforeSam = await countIn('enrollments');
+      const sam = await addLead(orgId, { name: 'Sam Lee', phone: '+15551230009' });
+      ok('once every follow-up has its own trigger, arriving starts none of them', sam.ok && (await countIn('enrollments')) === beforeSam);
+
       const enrolledBefore = await countIn('enrollments');
-      const lead = (await boardFor(orgId))!.leads.find((l) => l.name === 'Jordan Smith')!;
+      const lead = (await boardFor(orgId))!.leads.find((l) => l.name === 'Sam Lee')!;
 
       const moved = await moveLead(orgId, lead.id, 'Written');
       ok('moving a lead fires it', moved.started?.includes('No-show recovery') === true, JSON.stringify(moved.started));
@@ -518,6 +527,30 @@ try {
       // A stage nobody built a trigger for is just a move.
       const quiet = await moveLead(orgId, lead.id, 'Appointment');
       ok('a stage with no trigger starts nothing', quiet.started?.length === 0);
+
+      /**
+       * A trigger on the FIRST stage fires on arrival.
+       *
+       * A new lead is placed on the first stage, not moved there, and only
+       * moves used to fire triggers — so the plan an owner approved, "start
+       * the follow-up whenever somebody lands in New Lead", fired for nobody.
+       */
+      await withOrg(orgId, (db) =>
+        db.insert('triggers', {
+          name: 'Welcome on arrival',
+          kind: 'stage_change',
+          on_stage: 'New',
+          sequence_id: seq!.id,
+          active: true,
+        }),
+      );
+      const beforeArrival = await countIn('enrollments');
+      await addLead(orgId, { name: 'Ada Obi', phone: '+15551230010' });
+      ok('a trigger on the first stage fires when a lead arrives', (await countIn('enrollments')) === beforeArrival + 1, `${beforeArrival} -> ${await countIn('enrollments')}`);
+      await withOrg(orgId, async (db) => {
+        const t = await db.selectOne<{ id: string }>('triggers', { name: 'Welcome on arrival' });
+        if (t) await db.update('triggers', t.id, { active: false });
+      });
     }
 
     // ------------------------------------------- the form, at its own address

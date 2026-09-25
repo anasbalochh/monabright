@@ -161,15 +161,106 @@ export interface VoiceGrant {
   capUsd: number;
 }
 
-async function call<T>(path: string, body?: unknown): Promise<T> {
-  const res = await fetch(path, {
+/** Who is signed in, as the server described them. */
+export interface Identity {
+  userId: string;
+  email: string;
+  orgId: string;
+  role: 'owner' | 'admin' | 'member' | 'viewer';
+}
+
+interface Tokens {
+  accessToken: string;
+  refreshToken: string;
+  identity: Identity;
+}
+
+/**
+ * The signed-in account, kept in this browser.
+ *
+ * localStorage, wrapped: a private window or blocked storage throws on
+ * access, and the page must still work — signed out, which is what it is.
+ */
+const KEY = 'monabright.auth';
+let tokens: Tokens | null = (() => {
+  try {
+    const raw = localStorage.getItem(KEY);
+    return raw ? (JSON.parse(raw) as Tokens) : null;
+  } catch {
+    return null;
+  }
+})();
+
+function keep(next: Tokens | null) {
+  tokens = next;
+  try {
+    if (next) localStorage.setItem(KEY, JSON.stringify(next));
+    else localStorage.removeItem(KEY);
+  } catch {
+    // Signed in for this tab only. Nothing to tell anybody.
+  }
+}
+
+export const account = {
+  current: (): Identity | null => tokens?.identity ?? null,
+  signOut: () => keep(null),
+};
+
+async function send(path: string, body: unknown): Promise<Response> {
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  if (tokens) headers.authorization = `Bearer ${tokens.accessToken}`;
+  return fetch(path, {
     method: body === undefined ? 'GET' : 'POST',
-    headers: body === undefined ? {} : { 'content-type': 'application/json' },
+    headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+}
+
+/**
+ * Swaps an expired access token for a new one, once.
+ *
+ * Access tokens last an hour. A refusal with a token in hand is most often
+ * that hour running out, so it is tried once more with a fresh one before the
+ * owner is asked to sign in again.
+ */
+async function renew(): Promise<boolean> {
+  if (!tokens) return false;
+  const res = await fetch('/api/auth/refresh', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ refreshToken: tokens.refreshToken }),
+  });
+  if (!res.ok) {
+    keep(null);
+    return false;
+  }
+  const data = (await res.json()) as Tokens;
+  keep({ accessToken: data.accessToken, refreshToken: data.refreshToken, identity: data.identity });
+  return true;
+}
+
+async function call<T>(path: string, body?: unknown): Promise<T> {
+  let res = await send(path, body);
+  if (res.status === 401 && tokens && !path.startsWith('/api/auth/') && (await renew())) {
+    res = await send(path, body);
+  }
   const data = await res.json().catch(() => ({ error: res.statusText }));
-  if (!res.ok) throw new Error(data.error ?? `Request failed (${res.status})`);
+  if (!res.ok) {
+    const err = new Error(data.error ?? `Request failed (${res.status})`) as Error & { status: number };
+    err.status = res.status;
+    throw err;
+  }
   return data as T;
+}
+
+/** Whether a failure means "sign in first", which the screen answers with a form. */
+export const needsSignIn = (err: unknown): boolean => (err as { status?: number })?.status === 401;
+
+async function signedIn(path: string, body: Record<string, string>): Promise<Identity> {
+  const data = await call<Tokens>(path, body);
+  keep({ accessToken: data.accessToken, refreshToken: data.refreshToken, identity: data.identity });
+  return data.identity;
 }
 
 export const api = {
@@ -180,7 +271,13 @@ export const api = {
       missingEnv: string[];
       vapiWebAvailable: boolean;
       vapiWebMissingEnv: string[];
+      authAvailable: boolean;
     }>('/api/health'),
+  signUp: (email: string, password: string, businessName: string) =>
+    signedIn('/api/auth/signup', { email, password, businessName }),
+  signIn: (email: string, password: string) => signedIn('/api/auth/signin', { email, password }),
+  /** The CRM this account already has, as a session the CRM screens can use. */
+  workspace: () => call<SessionView>('/api/workspace', {}),
   /**
    * The channel is declared up front, not once the call connects.
    *

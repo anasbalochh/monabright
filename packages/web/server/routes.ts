@@ -47,7 +47,7 @@ import {
   markAppointment,
   rescheduleAppointment,
 } from './appointments.js';
-import { authReady, identify, requires, signIn, signUp } from './auth.js';
+import { authReady, bearer, identify, refresh, requires, signIn, signUp } from './auth.js';
 
 /**
  * The API.
@@ -140,7 +140,10 @@ export async function handle(
   // A session created by this request is named in what goes back, not in the
   // path — so it is picked up from the reply rather than guessed.
   const created =
-    path === '/api/sessions' && method === 'POST' && reply?.body && typeof reply.body === 'object'
+    (path === '/api/sessions' || path === '/api/workspace') &&
+    method === 'POST' &&
+    reply?.body &&
+    typeof reply.body === 'object'
       ? (reply.body as { id?: string }).id
       : undefined;
   if (created) await persist(created);
@@ -210,6 +213,36 @@ async function route(
     return identity
       ? ok({ ok: true, identity })
       : { status: 401, body: { error: 'Sign in to continue.' } };
+  }
+
+  if (path === '/api/auth/refresh' && method === 'POST') {
+    const result = await refresh(String(body?.refreshToken ?? ''));
+    return result.ok ? ok(result) : { status: 401, body: { error: result.error } };
+  }
+
+  /**
+   * The CRM an account already has, opened again.
+   *
+   * A conversation lives an hour; the CRM it built lives in the database for
+   * good. Before this the only door into the board was the conversation that
+   * built it, so an owner who came back the next day had a working CRM and no
+   * way to reach it. This opens a fresh session on their own org, already at
+   * the built stage, and every CRM screen works through it unchanged.
+   */
+  if (path === '/api/workspace' && method === 'POST') {
+    if (!authReady().ok) return bad('Accounts are not configured on this server.', 409);
+    const allowed = await requires(headers, 'read');
+    if (!allowed.ok) return { status: allowed.status, body: { error: allowed.error } };
+
+    const board = await boardFor(allowed.identity.orgId);
+    if (!board) return bad('Nothing is built on this account yet. Talk to Sage to build it.', 404);
+
+    const session = createSession('live', 'text');
+    session.orgId = allowed.identity.orgId;
+    session.owner = allowed.identity.userId;
+    session.stage = 'built';
+    session.board = board;
+    return ok(view(session));
   }
 
   /**
@@ -462,6 +495,21 @@ async function route(
   if (!session) return bad('That conversation has expired. Start a new one.', 404);
   const action = match[2] ?? '';
 
+  /**
+   * A session that belongs to an account answers only to that account.
+   *
+   * Before a build a session is an anonymous conversation and its id is the
+   * only key it needs. Once it is tied to an account it is a door into that
+   * account's contacts, so the id alone is no longer enough.
+   */
+  if (session.owner && authReady().ok) {
+    const identity = await identify(bearer(headers));
+    if (!identity) return { status: 401, body: { error: 'Sign in to continue.' } };
+    if (identity.orgId !== session.orgId) {
+      return { status: 403, body: { error: 'That belongs to a different account.' } };
+    }
+  }
+
   if (action === '' && method === 'GET') return ok(view(session));
 
   if (action === '/turn' && method === 'POST') {
@@ -524,11 +572,27 @@ async function route(
     // Only guarded when auth is configured. Before that there is no identity
     // to check, and refusing everything would make the demo unusable — but a
     // configured deployment must not let a viewer rebuild the CRM.
+    if (!session.plan || !session.approved) return bad('Approve the plan first.');
     if (authReady().ok) {
       const allowed = await requires(headers, 'build');
       if (!allowed.ok) return { status: allowed.status, body: { error: allowed.error } };
+
+      /**
+       * Build into the account, not into the conversation.
+       *
+       * The interview runs before anyone has signed in, on an org made for the
+       * conversation. Building there would put the CRM somewhere no login
+       * reaches: the owner's token names their own org, and the conversation
+       * expires in an hour. So the session moves to the account's org here,
+       * and the business details the owner confirmed go with it.
+       */
+      if (session.orgId !== allowed.identity.orgId) {
+        session.orgId = allowed.identity.orgId;
+        // Demo mode has no org row to update; its build is in memory.
+        if (session.mode === 'live') await syncLiveOrg(session, session.approved);
+      }
+      session.owner = allowed.identity.userId;
     }
-    if (!session.plan || !session.approved) return bad('Approve the plan first.');
     const tier =
       session.approved.business.entityType === 'sole_proprietor' ? 'sole_proprietor' : 'standard';
 

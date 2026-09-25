@@ -87,6 +87,12 @@ export interface Session {
   board?: Board;
   /** The published lead capture form, once a build has produced one. */
   capture?: import('./capture.js').CaptureForm;
+  /**
+   * The account user this session belongs to, once it has one — set when a
+   * signed-in owner builds, or opens their CRM. From then on the session id
+   * alone does not open it; see routes.ts.
+   */
+  owner?: string;
   /** Vapi call id, when this conversation arrived by phone rather than typed. */
   callId?: string;
   endedAt?: number;

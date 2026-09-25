@@ -872,3 +872,17 @@ button { font: inherit; }
   .remedy::before { content: '↓'; grid-column: 1; grid-row: auto; justify-self: start; }
   .remedy .problem, .remedy .builds { grid-column: 1; }
 }
+
+/* ---------- account ---------- */
+
+.wrap.auth { max-width: 440px; }
+.authtabs {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin: 16px 0 18px;
+  padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: var(--paper);
+}
+.authtabs button {
+  border: none; background: none; padding: 8px 10px; border-radius: 7px;
+  font: inherit; font-size: 13.5px; color: var(--muted); cursor: pointer;
+}
+.authtabs button.on { background: var(--paper-2); color: var(--ink); font-weight: 600; box-shadow: var(--shadow); }
+.who { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 10px; }

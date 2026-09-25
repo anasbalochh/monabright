@@ -235,6 +235,8 @@ export async function addLead(
       );
     }
 
+    await startNewLead(db, first.name, contactId);
+
     return {
       ok: true as const,
       lead: {
@@ -495,6 +497,34 @@ async function fireStageTriggers(
     });
   }
   return started;
+}
+
+/**
+ * What a new lead starts, by arriving.
+ *
+ * Arriving is entering the first stage, so that stage's triggers fire. They
+ * did not before: triggers ran only on a move, and a new lead is placed rather
+ * than moved — so "start the follow-up when someone lands in New Lead" never
+ * fired for anybody, and a lead typed in by hand started nothing at all.
+ *
+ * When no first-stage trigger exists, the one sequence nothing else starts is
+ * the new-lead follow-up (the plan checks allow exactly one). This replaces
+ * the form's old rule — "the first active sequence" — which with several
+ * sequences could put a brand-new enquiry into a birthday message.
+ */
+async function startNewLead(db: OrgDb, firstStage: string, contactId: string): Promise<string[]> {
+  const started = await fireStageTriggers(db, firstStage, contactId);
+  if (started.length) return started;
+
+  const [sequences, triggers] = await Promise.all([
+    db.selectMany<{ id: string; name: string }>('sequences', { active: true }),
+    db.selectMany<{ sequence_id: string }>('triggers', {}),
+  ]);
+  const unstarted = sequences.filter((s) => !triggers.some((t) => t.sequence_id === s.id));
+  if (unstarted.length !== 1) return [];
+
+  await startSequence(db, unstarted[0]!.id, contactId);
+  return [unstarted[0]!.name];
 }
 
 /**

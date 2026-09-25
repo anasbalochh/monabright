@@ -129,6 +129,29 @@ export async function signIn(email: string, password: string): Promise<AuthResul
 }
 
 /**
+ * A fresh access token for a signed-in browser.
+ *
+ * Access tokens live an hour. Without this an owner who opened their CRM in
+ * the morning is told "Sign in to continue" on the first click after lunch.
+ */
+export async function refresh(refreshToken: string): Promise<AuthResult> {
+  if (!authReady().ok) return { ok: false, error: 'Auth is not configured on this server.' };
+  if (!refreshToken) return { ok: false, error: 'Sign in to continue.' };
+
+  const { data, error } = await pub().auth.refreshSession({ refresh_token: refreshToken });
+  if (error || !data.session) return { ok: false, error: 'Sign in to continue.' };
+
+  const identity = await identify(data.session.access_token);
+  if (!identity) return { ok: false, error: 'Signed in, but that account has no workspace yet.' };
+  return {
+    ok: true,
+    accessToken: data.session.access_token,
+    refreshToken: data.session.refresh_token,
+    identity,
+  };
+}
+
+/**
  * Who a token belongs to, and what they may do.
  *
  * The role is read from the database rather than from the token: a token

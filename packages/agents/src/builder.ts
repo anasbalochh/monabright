@@ -111,7 +111,15 @@ owner in plain English, and then applies it.
 
    A LEAD ARRIVING AT A STAGE — marked a no-show, moved to thinking it over,
    won. kind "stage_change", naming a stage the pipeline in this plan
-   actually has. This is what most of the proven patterns run on.
+   actually has. This is what most of the proven patterns run on, so the
+   pipeline must have the stages they need: a no-show follow-up needs a
+   "No Show" stage to fire on. A new lead arrives on the FIRST stage, and a
+   stage_change on that stage is what starts on arrival.
+
+   Every sequence needs one of these to start it. A sequence with no trigger
+   never sends anything — with one exception: at most ONE sequence may have
+   no trigger, and it becomes what every new lead starts. A second
+   untriggered sequence is refused.
 
    A DAY ON THE CALENDAR, for everybody rather than for one person. kind
    "recurring_yearly" with onMonth and onDay (the holiday text, the annual
