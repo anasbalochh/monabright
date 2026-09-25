@@ -401,11 +401,15 @@ export interface DashboardView {
 
 export async function dashboardFor(orgId: string): Promise<DashboardView | null> {
   return withOrg(orgId, async (db) => {
-    const dashboard = await db.selectOne<{
+    // The newest, as with pipelines: after a second build the old dashboard
+    // was as likely to be shown as the new one.
+    const dashboards = await db.selectMany<{
       name: string;
       source: 'manual' | 'wfg';
       metrics: string[] | null;
+      created_at?: string;
     }>('dashboards', {});
+    const dashboard = [...dashboards].sort((x, y) => String(y.created_at ?? '').localeCompare(String(x.created_at ?? '')))[0];
     if (!dashboard) return null;
 
     const targetRows = await db.selectMany<{
@@ -726,8 +730,10 @@ export async function recordSnapshot(
   if (!Object.keys(numbers).length) return { ok: false, error: 'Nothing to record.' };
 
   return withOrg(orgId, async (db) => {
-    const dashboard = await db.selectOne<{ metrics: string[] | null }>('dashboards', {});
-    if (!dashboard) return { ok: false as const, error: 'No dashboard was built.' };
+    // Any of the account's dashboards may track the key; an account built twice has two.
+    const dashboards = await db.selectMany<{ metrics: string[] | null }>('dashboards', {});
+    if (!dashboards.length) return { ok: false as const, error: 'No dashboard was built.' };
+    const dashboard = { metrics: dashboards.flatMap((d) => d.metrics ?? []) };
 
     /**
      * Only the things this dashboard tracks.
@@ -918,7 +924,8 @@ export async function setTarget(
   if (!key) return { ok: false, error: 'Name the target with at least one letter.' };
 
   return withOrg(orgId, async (db) => {
-    const dashboard = await db.selectOne<{ id: string; metrics: string[] | null }>('dashboards', {});
+    const dashboards = await db.selectMany<{ id: string; metrics: string[] | null; created_at?: string }>('dashboards', {});
+    const dashboard = [...dashboards].sort((x, y) => String(y.created_at ?? '').localeCompare(String(x.created_at ?? '')))[0];
     if (!dashboard) return { ok: false as const, error: 'No dashboard was built.' };
     const row = { key, label, target, deadline, origin: 'agent' };
     const existing = await db.selectOne<{ id: string }>('targets', { key });

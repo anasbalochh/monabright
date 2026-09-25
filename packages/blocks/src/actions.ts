@@ -501,24 +501,37 @@ export const dashboardCreate = defineAction({
     // Unique on (org_id, name). A dashboard by this name already exists, so
     // the targets below are the only part of this step left to do — and those
     // are keyed separately, so they are still worth running.
+    // (It used to return here, skipping the targets the comment above says
+    // are still worth running.)
     const already = await ctx.db.selectOne<{ id: string }>('dashboards', { name: input.name });
-    if (already) return [];
+    const effects: Effect[] = [];
 
-    const dashboard = await ctx.db.insert('dashboards', {
-      name: input.name,
-      source: input.source,
-      metrics: input.metrics,
-    });
+    if (!already) {
+      const dashboard = await ctx.db.insert('dashboards', {
+        name: input.name,
+        source: input.source,
+        metrics: input.metrics,
+      });
+      effects.push({ entity: 'dashboards', entityId: dashboard.id });
+    }
 
-    // The source row is what a later extraction run writes snapshots against.
-    // Created disconnected, because nothing is connected yet and saying
-    // otherwise would make the dashboard look broken rather than empty.
-    const effects: Effect[] = [{ entity: 'dashboards', entityId: dashboard.id }];
-    const source = await ctx.db.insert('data_sources', {
-      kind: input.source,
-      status: 'disconnected',
-    });
-    effects.push({ entity: 'data_sources', entityId: source.id });
+    /**
+     * The source row is what a later extraction run writes snapshots against.
+     * Created disconnected, because nothing is connected yet and saying
+     * otherwise would make the dashboard look broken rather than empty.
+     *
+     * One per kind per org (unique), so an account's second build — a second
+     * dashboard — reuses it. Inserting again failed the whole build and rolled
+     * it back; found building twice into one account in production.
+     */
+    const existingSource = await ctx.db.selectOne<{ id: string }>('data_sources', { kind: input.source });
+    if (!existingSource) {
+      const source = await ctx.db.insert('data_sources', {
+        kind: input.source,
+        status: 'disconnected',
+      });
+      effects.push({ entity: 'data_sources', entityId: source.id });
+    }
 
     /**
      * Targets are unique per org by key, so a second build naming the same

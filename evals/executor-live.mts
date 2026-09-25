@@ -682,6 +682,34 @@ try {
       ok('and says nothing is recorded yet rather than showing zero', view?.snapshotCount === 0);
 
       /**
+       * A second build into the same account, with its own dashboard.
+       *
+       * data_sources is unique per kind, and the second build inserted
+       * another, failed, and rolled back everything — found building twice
+       * into one account in production. The same target key twice failed the
+       * same way on targets.
+       */
+      {
+        const again = await applyPlan(orgId, await newPlanRow(), {
+          actions: [
+            {
+              actionId: 'dashboard.create',
+              input: {
+                name: 'Second look',
+                metrics: ['cases_written'],
+                source: 'manual',
+                targets: [{ key: 'cases_written', label: 'Cases this year', target: 60, deadline: '2026-12-31' }],
+              },
+            },
+          ],
+        });
+        ok('a second dashboard in the same account builds', again.ok, again.failedAt ? JSON.stringify(again.failedAt) : '');
+        const second = await dashboardFor(orgId);
+        ok('and the newest is the one shown', second?.name === 'Second look', second?.name);
+        ok('with the target updated in place, deadline and all', second?.targets.find((t) => t.key === 'cases_written')?.deadline === '2026-12-31', JSON.stringify(second?.targets));
+      }
+
+      /**
        * And both can be changed afterwards, which is the part that was
        * missing. The roster was written once at build time and never again —
        * a photograph, not a roster — and nothing anywhere inserted a snapshot,
