@@ -156,7 +156,12 @@ export function App() {
           </div>
         )}
         <span className="spacer" />
-        {error && <span className="err">{error}</span>}
+        {/*
+          The landing page and the conversation show the error beside the
+          thing that failed, which is where a person is looking. Showing it
+          here as well put the same sentence on the screen twice.
+        */}
+        {error && screen !== 'landing' && screen !== 'talk' && <span className="err">{error}</span>}
         <span className={`tag ${mode}`}>{mode === 'live' ? 'Live' : 'Demo'}</span>
       </header>
 
