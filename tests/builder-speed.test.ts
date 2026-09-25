@@ -272,6 +272,9 @@ describe('a plan is checked as a whole, not only action by action', () => {
 
 });
 
+/** The findings about things added, leaving aside things left out. */
+const extras = (problems: string[]) => problems.filter((p) => !/but not in this plan/.test(p));
+
 describe('the build is the summary the owner approved, nothing more', () => {
   // Seen: a summary asking for one SMS follow-up became a plan with no-show,
   // thinking-it-over, onboarding, renewal and birthday sequences as well.
@@ -309,7 +312,7 @@ describe('the build is the summary the owner approved, nothing more', () => {
 
   it('a follow-up nobody asked for is sent back, with the names that were asked for', async () => {
     const { beyondRequest } = await import('../packages/agents/src/builder.js');
-    const problems = beyondRequest(plan(seq('Bought Lead Follow-Up'), seq('No Show Recovery')), requested);
+    const problems = extras(beyondRequest(plan(seq('Bought Lead Follow-Up'), seq('No Show Recovery')), requested));
     expect(problems).toHaveLength(1);
     expect(problems[0]).toMatch(/sequence "No Show Recovery" is not in the approved summary/);
     expect(problems[0]).toMatch(/"Bought Lead Follow-Up Email"/);
@@ -334,13 +337,15 @@ describe('the build is the summary the owner approved, nothing more', () => {
     const { beyondRequest } = await import('../packages/agents/src/builder.js');
     const withBirthday = { ...requested, sequences: [{ name: 'Birthday Message', channel: 'sms' as const, stepCount: 1 }] };
     expect(
-      beyondRequest(
-        plan(
-          seq('Birthday Message'),
-          { actionId: 'field.define', input: { key: 'date_of_birth' } },
-          { actionId: 'trigger.create', input: { sourceField: 'date_of_birth', sequenceName: 'Birthday Message' } },
+      extras(
+        beyondRequest(
+          plan(
+            seq('Birthday Message'),
+            { actionId: 'field.define', input: { key: 'date_of_birth' } },
+            { actionId: 'trigger.create', input: { sourceField: 'date_of_birth', sequenceName: 'Birthday Message' } },
+          ),
+          withBirthday,
         ),
-        withBirthday,
       ),
     ).toEqual([]);
   });
@@ -407,7 +412,7 @@ describe('only what this deployment actually has', () => {
     };
     const plan = { actions: [{ actionId: 'a2p.register', input: {} }] } as never;
     expect(beyondRequest(plan, sms, false).join(' ')).toMatch(/no text-message carrier is connected/);
-    expect(beyondRequest(plan, sms, true)).toEqual([]);
+    expect(beyondRequest(plan, sms, true).filter((p) => /a2p/.test(p))).toEqual([]);
   });
 });
 
@@ -438,5 +443,59 @@ describe('two follow-ups under one name', () => {
     const { planProblems } = await import('../packages/blocks/src/plan-checks.js');
     const seq = (name: string) => ({ action: { id: 'sequence.create' }, input: { name } });
     expect(planProblems([seq('A'), seq('a')]).join(' ')).toMatch(/two sequences are named/);
+  });
+});
+
+describe('nothing in the summary is left out of the build', () => {
+  it('a plan that drops the approved lead form is sent back', async () => {
+    const { beyondRequest } = await import('../packages/agents/src/builder.js');
+    const requested = {
+      pipelines: [{ name: 'Lead pipeline', stages: ['New', 'Won'] }],
+      sequences: [],
+      forms: [{ name: 'Lead capture form' }],
+      dashboards: [],
+      modules: [],
+      trackTeam: true,
+      customFields: [],
+    };
+    const problems = beyondRequest(
+      { actions: [{ actionId: 'pipeline.create', input: { name: 'Lead pipeline' } }] } as never,
+      requested,
+    );
+    expect(problems.join(' ')).toMatch(/form "Lead capture form" is in the approved summary but not in this plan/);
+    expect(problems.join(' ')).toMatch(/team tracking is in the approved summary/);
+  });
+});
+
+describe('the core every client gets', () => {
+  it('a lead form and a pipeline even when the conversation never asked — the architecture calls them core', async () => {
+    const { withCore } = await import('../packages/shared/src/diagnosis.js');
+    const out = withCore(
+      { pipelines: [], sequences: [], forms: [], dashboards: [], modules: [], trackTeam: false, customFields: [] },
+      { hasTargets: false },
+    );
+    expect(out.forms.length).toBe(1);
+    expect(out.pipelines.length).toBe(1);
+    expect(out.dashboards).toEqual([]);
+  });
+
+  it('and a dashboard when the owner named a target — the brief measures success by it', async () => {
+    const { withCore } = await import('../packages/shared/src/diagnosis.js');
+    const out = withCore(
+      { pipelines: [], sequences: [], forms: [], dashboards: [], modules: [], trackTeam: false, customFields: [] },
+      { hasTargets: true },
+    );
+    expect(out.dashboards.length).toBe(1);
+  });
+
+  it('what the conversation did ask for is kept as it was', async () => {
+    const { withCore } = await import('../packages/shared/src/diagnosis.js');
+    const out = withCore(
+      { pipelines: [{ name: 'Mine', stages: ['A', 'B'] }], sequences: [], forms: [{ name: 'Quote request' }], dashboards: ['Points'], modules: [], trackTeam: false, customFields: [] },
+      { hasTargets: true },
+    );
+    expect(out.pipelines[0]!.name).toBe('Mine');
+    expect(out.forms).toEqual([{ name: 'Quote request' }]);
+    expect(out.dashboards).toEqual(['Points']);
   });
 });

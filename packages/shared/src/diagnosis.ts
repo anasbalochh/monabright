@@ -386,3 +386,26 @@ export function distinctSequenceNames(requested: Requested): Requested {
   });
   return { ...requested, sequences };
 }
+
+/**
+ * What every client's CRM has, whatever the conversation dwelt on.
+ *
+ * The architecture document names a core shared by every client: contacts
+ * and lead capture, and a pipeline. A real build came out with neither a lead
+ * form nor anywhere for a lead to arrive with consent, because the summary
+ * had not asked for one. And for a life insurance agent who named a target,
+ * the brief's success criterion is a dashboard that says where they stand
+ * against it — so a stated target brings one.
+ *
+ * Added to the summary, where the owner sees it and can remove it; never
+ * forced past their choice.
+ */
+export function withCore(requested: Requested, opts: { hasTargets: boolean }): Requested {
+  const out: Requested = { ...requested };
+  if (!out.pipelines.length) {
+    out.pipelines = [{ name: 'Lead pipeline', stages: ['New lead', 'Contacted', 'Appointment set', 'Won', 'Lost'] }];
+  }
+  if (!out.forms.length) out.forms = [{ name: 'Lead capture form' }];
+  if (opts.hasTargets && !out.dashboards.length) out.dashboards = ['Your numbers vs target'];
+  return out;
+}

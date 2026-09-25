@@ -1,4 +1,4 @@
-import { Orb } from '../components/Orb.js';
+import { Sage } from '../components/Sage.js';
 
 /**
  * The way in.
@@ -37,7 +37,7 @@ export function Landing({
           disabled={starting}
           aria-label="Talk to Sage"
         >
-          <Orb state={starting ? 'thinking' : 'idle'} />
+          <Sage state={starting ? 'thinking' : 'idle'} size={300} />
           <span className="orbcta">{starting ? 'Connecting…' : 'Talk to Sage'}</span>
         </button>
 
@@ -60,6 +60,24 @@ export function Landing({
         </div>
 
         {error && <p className="err">{error}</p>}
+
+        <ol className="how">
+          <li>
+            <span className="how-n">1</span>
+            <strong>Talk</strong>
+            <span>Tell Sage how your practice runs, in your own words.</span>
+          </li>
+          <li>
+            <span className="how-n">2</span>
+            <strong>Review</strong>
+            <span>Read what she found and exactly what will be built.</span>
+          </li>
+          <li>
+            <span className="how-n">3</span>
+            <strong>Built</strong>
+            <span>Your pipeline, lead form and follow-up, live in minutes.</span>
+          </li>
+        </ol>
 
         <p className="note">
           {mode === 'live'

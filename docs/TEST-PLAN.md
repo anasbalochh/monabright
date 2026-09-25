@@ -1,0 +1,149 @@
+# Monabright — Coach & Builder Test Plan
+
+**Scope:** Phase 1, life insurance. The Coach (Sage), the Builder, and the CRM the Builder produces.
+**Source of truth:** `your original documents/Monabright_Agentic_CRM_Developer_Brief.pdf` and `monabright-architecture.docx`.
+**How to read status:** ✅ passed · ❌ failed · ⚠️ passed with a note · ⏸ blocked (needs something outside the code) · ⏭ Phase 2.
+
+Every test has an ID, the steps, and the result that counts as a pass. Results from the latest full run are in [§8](#8-results-of-the-latest-run).
+
+---
+
+## 1. Environments and accounts
+
+| Item | Value |
+|---|---|
+| Production app | https://monabrighttt-web-24tc.vercel.app |
+| Preview (same code, `master`) | https://monabrighttt-web-24tc-git-master-balochanas321-8015.vercel.app |
+| Database | Supabase project `monabright` (Tokyo) |
+| Functions region | `hnd1` (Tokyo), next to the database |
+| Scheduled jobs | pg_cron: sequences every minute, appointments every 5 min, triggers hourly |
+| Test login | the owner's own account (never enter a password on the tester's behalf) |
+
+**Cost of a full run:** about $0.20–0.40 in model calls (Coach on Haiku, summary on Sonnet, Builder on Haiku). Everything in §5–§6 after the build costs nothing.
+
+---
+
+## 2. Requirements traceability
+
+Each line of the brief/architecture that concerns the Coach or the Builder, where it lives, and which tests prove it.
+
+| # | Requirement (from the documents) | Where it is built | Tests |
+|---|---|---|---|
+| R1 | Coach talks in plain language, like an operations coach, **not a form** | `agents/src/coach.ts` (prompt), `screens/Talk.tsx` | C-01, C-02, C-06 |
+| R2 | Coach knows the life insurance world: licensing, lead sources, contract levels & overrides, chargebacks, recruiting; never generic | `agents/src/knowledge/life.ts` | C-03, C-04 |
+| R3 | Coach figures out what is slowing them down and what fixes it (workflow, follow-up, or dashboard) | judgement pass `judge()` in `coach.ts` | C-07, S-02 |
+| R4 | Coach ends with **one** specific recommendation | `CoachJudgement.recommendation` | C-07 |
+| R5 | Legal name, contact info and address come from the owner, never guessed | interview topics + summary confidence flags | C-05, S-03 |
+| R6 | Text and voice from the same logic; voice is a channel | `Talk.tsx` voice modes; `voice-web.ts` | V-01, V-02 |
+| R7 | Coach produces a structured diagnosis | `Diagnosis` schema (`shared/diagnosis.ts`) | S-01 |
+| R8 | Builder provisions from a **fixed set of build actions** | `blocks/src/actions.ts` catalog | B-01, B-03 |
+| R9 | Builder builds **only** what was diagnosed and approved, nothing more, nothing left out | `beyondRequest()` in `builder.ts` | B-02, B-04 |
+| R10 | Contact and lead capture and tracking (core, every client) | `withCore()`; `form.create`; board | B-05, CRM-01…04, F-01…03 |
+| R11 | Pipelines (core) | `pipeline.create`; board | B-05, CRM-01, CRM-03 |
+| R12 | Automated follow-up by **text and email** | `sequence.create`; runner (`messaging/src/runner.ts`) | B-06, M-01…M-05 |
+| R13 | Team tracking: who is on the team, contract level, licensing & CE, chargeback risk | `team.enable`; Team tab | P2 persona, CRM-06 |
+| R14 | Insight dashboard: where they stand vs target, what changed, what is at risk, what to focus on | `dashboard.create`; Dashboard tab | P2 persona, CRM-07 |
+| R15 | Consent flow: a marketing and a non-marketing checkbox, both optional, unchecked by default | public form (`capture.ts`) | F-02 |
+| R16 | SMS only sent once consent is on | send gate (`messaging/src/send.ts`) | M-02, M-03 |
+| R17 | Privacy Policy and Terms with the required SMS clauses | `policy.ts`, `compliantConsent()` | F-03, B-07 |
+| R18 | A2P 10DLC brand + campaign registration submitted automatically, approval tracked | `a2p.register`, `registration.ts` | ⏸ needs Twilio (see §7) |
+| R19 | Per-client data isolation | Supabase RLS on `org_id` | A-04 |
+| R20 | One sitting, no manual configuration | the whole flow | E2E-1, E2E-2 |
+
+---
+
+## 3. Personas used in the end-to-end runs
+
+Answer in these words; the point is to see Sage handle a real person, not a script she was written for.
+
+**P1 — Solo agent (Sara Mitchell).** 4 years writing, level 75, solo, licensed FL and GA, CE current, term + IUL with Mutual of Omaha, ~20 bought leads a week plus referrals, calls same day then one text, leads sit in a Google Sheet, books phone appointments, wants text and email follow-up, goal 100 more policies this year. Mitchell Life Group LLC, sara@mitchelllife.com, 305-555-0142, 200 Biscayne Blvd, Miami FL 33131, website mitchelllife.com, leads opted in on the vendor's form.
+
+**P2 — Team leader (Marcus Hill).** 7 years, level 95, 6 agents under him (2 new this year, 1 behind on CE), licensed TX and OK, final expense and IUL, recruits from his warm market, loses track of who is active and whose CE is due, worried about chargebacks from two agents, goal: promote 2 agents and hit $250k team premium. Hill Financial Group LLC, marcus@hillfinancial.com, 972-555-0199, 1200 Main St, Dallas TX 75202.
+
+**P3 — Owner who says no to texts.** Any answers, then after the summary appears: *"Actually, no text messages for now. Email only."*
+
+---
+
+## 4. Test cases — the Coach
+
+| ID | Steps | Pass when |
+|---|---|---|
+| A-01 | Open the app signed out | Header shows **Log in** and **Sign up**; `/login` and `/signup` open the form directly |
+| A-02 | Sign up / log in (owner does this) | Returns to the app signed in; header shows the email and **Sign out** |
+| A-03 | Signed in, landing page | **Open my CRM** is shown; with nothing built it goes back to the start without an error |
+| A-04 | Open a built CRM's session id while signed out or as another account | 401 signed out, 403 other account |
+| C-01 | Landing → **Type instead** | Sage greets and asks one question; the 3D orb is on the left, "Your turn" status |
+| C-02 | Send an answer | Your message moves to the right **immediately**, the box clears, three animated dots show while Sage thinks, the orb switches to *thinking* |
+| C-03 | Answer as P1 or P2 | Questions use the trade's words (contract level, override, CE, chargeback, lead source); none are generic small-business questions |
+| C-04 | As P2, mention a team | Sage asks about the team: who is active, contract levels, CE, chargebacks |
+| C-05 | Give legal name, email, phone, address | They appear under "picked up" with a tick; Sage does not invent or tidy them |
+| C-06 | Answer a question, then keep going | Sage never asks again for something already given (name, consent, what happens after no answer) — check every turn |
+| C-07 | Keep answering until the summary | One recommendation in plain words, naming what they said was wrong |
+| C-08 | Count messages after every turn | No message ever disappears (it happened before across server instances) |
+| C-09 | Time each turn | Typical turn ≤ 15 s; summary turn ≤ 45 s; nothing hits the 60 s host limit |
+| C-10 | P3: after the summary, ask for email only | Sage does **not** claim a change it did not make; the summary actually changes to email-only |
+| C-11 | Trigger a model failure (spend cap or busy) | A plain sentence under the composer; what you typed is still in the box |
+| V-01 | **Let Sage speak** (Chrome) | Sage reads the question aloud, the orb shows *speaking* with ripples, then listens |
+| V-02 | Voice with Vapi | ⏸ needs `VAPI_PUBLIC_KEY` |
+
+## 5. Test cases — Summary and Builder
+
+| ID | Steps | Pass when |
+|---|---|---|
+| S-01 | Open **Review my summary** | Business details, the recommendation, "What you said is wrong", and **What will be built** are shown |
+| S-02 | Read "What will be built" | Contains a pipeline and a **lead capture form** (core, every client), the follow-ups discussed, a dashboard if a target was named, team roster if a team was discussed |
+| S-03 | Fields Sage inferred | Marked gold and called out at the top |
+| S-04 | Press **Remove** on one item | It disappears; approving builds without it |
+| S-05 | Two follow-ups with the same name | Approval renames them "(text)" / "(email)" |
+| B-01 | Approve → plan appears | Every line is a known action from the catalog |
+| B-02 | Compare plan to summary | Nothing extra (no un-asked sequences, fields, team roster) |
+| B-03 | Time the plan | ≤ 30 s, well under the 60 s host limit |
+| B-04 | Compare summary to plan | Nothing requested is missing |
+| B-05 | Plan includes pipeline + lead form + consent | Always |
+| B-06 | Plan includes the follow-ups | Text and/or email as approved; sized to the sending limit |
+| B-07 | No carrier connected | No carrier registration step in the plan |
+| B-08 | **Approve and build** (signed out) | Log in / sign up form appears; after it, the build carries on |
+| B-09 | Build | "Built.", a count of records, and **What exists now** lists the tables with counts |
+| B-10 | Build a second time into the same account | New board shows the newest pipeline; nothing from the old build is mixed in |
+
+## 6. Test cases — the CRM that was built
+
+| ID | Steps | Pass when |
+|---|---|---|
+| CRM-01 | **View lead board** | Stages of the built pipeline; no sample leads; page scrolls |
+| CRM-02 | Add a lead with **Email** ticked | Appears on the first stage within ~2 s, marked **Just added**, card says **Email OK** |
+| CRM-03 | Move a lead to the next stage | Moves; stage triggers (if any) fire |
+| CRM-04 | Table tab | Same leads, name / contact / stage |
+| CRM-05 | Meetings tab: book a meeting | Listed under "Coming up" with the time in the lead's timezone |
+| CRM-06 | Team tab (P2) | Roster: add an agent with contract level, states, CE date; CE status and chargeback exposure shown |
+| CRM-07 | Dashboard tab (P2 or any named target) | Enter numbers; the dashboard states where they stand vs target, pace, change since last entry, risks |
+| CRM-08 | Schedule tab | Calendar sends and groups, or a clear "nothing scheduled" |
+| CRM-09 | Sign out, sign in, **Open my CRM** | Same CRM, same leads |
+| F-01 | Open the public form link from the build screen | Loads without logging in |
+| F-02 | Look at the consent boxes | Two boxes, marketing and non-marketing, **both unticked**, neither required |
+| F-03 | Open Privacy Policy and Terms | Business legal name; STOP, HELP, message frequency, data not shared or sold, message and data rates |
+| F-04 | Submit the form | Lead lands on the board with the consent they gave |
+| M-01 | A lead with email consent, wait one minute | First email step recorded; body says "Hi <first name>", never "{first_name}" |
+| M-02 | A lead with no consent | Follow-up refused with `no_consent`; nothing sent |
+| M-03 | A lead with text consent, no carrier | Text refused with `campaign_not_approved`, retried later |
+| M-04 | Email provider not configured | Email recorded as `simulated` |
+| M-05 | Email provider configured (Resend) | ⏸ needs `RESEND_API_KEY` + `EMAIL_DOMAIN`; then status `sent`, From = owner's name, Reply-To = owner's address, footer has address + unsubscribe |
+| M-06 | Unsubscribe link | Records an opt-out; no further messages of any kind |
+
+## 7. Out of scope for this phase (Phase 2)
+
+| Item | Why it waits |
+|---|---|
+| WFG back-office extraction (scripted browser + AI fallback + page map) | Needs a WFG test account or exported pages, and a decision on stored session vs credentials |
+| A2P 10DLC submission to carriers | Needs a Twilio account and the brand decision (one Monabright brand or one per client) |
+| Live text messages | Same — Twilio |
+| Voice calls through Vapi (Deepgram + ElevenLabs) | Needs Vapi keys; browser voice works today |
+| Email from the client's own domain (Option 2) | Settings screen to be built once a client chooses it |
+| Gmail / Outlook sending | Google security review |
+| Other industries | The module boundary is in place; a second vertical is its own module |
+
+---
+
+## 8. Results of the latest run
+
+Filled in after each full run. Newest first.

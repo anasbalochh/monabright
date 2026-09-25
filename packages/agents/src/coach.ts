@@ -13,6 +13,7 @@ import {
   REMEDIES,
   Requested,
   unaddressedPains,
+  withCore,
   VERBATIM_FIELDS,
 } from '@monabright/shared';
 import type { OrgDb } from '@monabright/db';
@@ -991,7 +992,11 @@ export async function judge(
             return { accepted: false, problems };
           }
 
-          submitted = parsed.data;
+          // The core every client gets — see withCore().
+          submitted = {
+            ...parsed.data,
+            requested: withCore(parsed.data.requested, { hasTargets: parsed.data.targets.length > 0 }),
+          };
           problems = [];
           return { accepted: true };
         },

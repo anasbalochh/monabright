@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { SessionView } from '../api.js';
 import { ConfidenceDot, type Confidence } from '../components/Field.js';
+import { Sage, useNarrow, type OrbState } from '../components/Sage.js';
 import { useSpeech } from '../speech.js';
 import { useVapi } from '../vapi.js';
 
@@ -176,18 +177,83 @@ export function Talk({
   const pending = call.partial || (settled && settled !== lastHeard ? settled : '');
 
   const nearLimit = call.maxSeconds > 0 && call.seconds > call.maxSeconds - 60;
+  const narrow = useNarrow();
+
+  /**
+   * What Sage is doing, as the 3D form shows it. A turn running beats
+   * everything; then her voice; then the owner's — typing counts as talking.
+   */
+  const orbState: OrbState = busy
+    ? 'thinking'
+    : speech.speaking || (voice === 'vapi' && call.speaking)
+      ? 'speaking'
+      : speech.listening || (voice === 'vapi' && call.phase === 'live') || text.trim()
+        ? 'listening'
+        : 'idle';
+  const presence: Record<OrbState, string> = {
+    idle: 'Your turn',
+    listening: voice === 'off' ? 'Reading along…' : 'Listening',
+    thinking: 'Thinking about what you said…',
+    speaking: 'Speaking',
+  };
+  const pct = Math.round((known / WATCHED.length) * 100);
+  /** The question on the table: the newest thing Sage said. Everything before it steps back. */
+  const latestSage = session.history.map((t) => t.role).lastIndexOf('assistant');
 
   return (
+    <div className="talk">
+      <aside className="presence">
+        <Sage state={orbState} size={narrow ? 84 : 220} />
+        <div className="presence-text">
+          <div className="presence-name">Sage</div>
+          <div className={`presence-status ${orbState}`} aria-live="polite">
+            <span className="pulse-dot" />
+            {presence[orbState]}
+          </div>
+        </div>
+        <div className="progress" title="What Sage has picked up so far">
+          <div className="progress-bar">
+            <span style={{ width: `${pct}%` }} />
+          </div>
+          <span className="progress-label">
+            {session.complete ? 'Summary ready' : `${known} of ${WATCHED.length} picked up`}
+          </span>
+        </div>
+        {!narrow && (
+          <ul className="topics">
+            {WATCHED.map((f) => {
+              const v = value(session.draft, f.path);
+              return (
+                <li key={f.path} className={v === null ? '' : 'got'}>
+                  <span className="tick" aria-hidden="true" />
+                  <span className="topic-label">{f.label}</span>
+                  {v !== null && <span className="topic-value">{v}</span>}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </aside>
+
     <div className="chat">
       <div className="thread">
         {session.history.map((turn, i) => (
-          <div key={i} className={`say ${turn.role}`}>
+          <div key={i} className={`say ${turn.role} ${i === latestSage ? 'latest' : ''}`}>
+            {i === latestSage && !busy && (
+              <span className="say-who">Sage</span>
+            )}
             {turn.content}
           </div>
         ))}
         {voice === 'vapi' && pending && <div className="say user pending">{pending}</div>}
         {busy && sent && <div className="say user">{sent}</div>}
-        {busy && <div className="say assistant thinking">…</div>}
+        {busy && (
+          <div className="say assistant thinking" aria-label="Sage is thinking">
+            <i />
+            <i />
+            <i />
+          </div>
+        )}
         <div ref={endRef} />
       </div>
 
@@ -293,9 +359,11 @@ export function Talk({
         </div>
 
         <div className="underbar">
-          <button className="linkish" onClick={() => setShowCaptured((v) => !v)}>
-            {showCaptured ? 'Hide' : 'What Sage has picked up'} · {known} of {WATCHED.length}
-          </button>
+          {narrow && (
+            <button className="linkish" onClick={() => setShowCaptured((v) => !v)}>
+              {showCaptured ? 'Hide' : 'What Sage has picked up'} · {known} of {WATCHED.length}
+            </button>
+          )}
 
           {voice === 'off' && speech.canSpeak && (
             <button
@@ -325,7 +393,7 @@ export function Talk({
           </button>
         </div>
 
-        {showCaptured && (
+        {narrow && showCaptured && (
           <div className="captured">
             <p className="hint">
               A gold dot means she inferred it rather than heard it, and you get asked about it
@@ -350,6 +418,7 @@ export function Talk({
           </div>
         )}
       </div>
+    </div>
     </div>
   );
 }

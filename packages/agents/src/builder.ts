@@ -322,6 +322,28 @@ export function beyondRequest(
     );
   }
 
+  /**
+   * And nothing requested left out.
+   *
+   * The other half of the same promise: the build is the summary. A plan that
+   * quietly dropped the approved lead form would pass every other check.
+   */
+  const leftOut = (kind: string, wanted: string[], planned: string[]) => {
+    const have = new Set(planned.map(norm));
+    for (const name of wanted) {
+      if (!have.has(norm(name))) {
+        problems.push(`${kind} "${name}" is in the approved summary but not in this plan. Add it, under that exact name.`);
+      }
+    }
+  };
+  leftOut('sequence', requested.sequences.map((s) => s.name), inputs<{ name: string }>('sequence.create').map((s) => s.name));
+  leftOut('pipeline', requested.pipelines.map((p) => p.name), inputs<{ name: string }>('pipeline.create').map((p) => p.name));
+  leftOut('form', requested.forms.map((f) => f.name), inputs<{ name: string }>('form.create').map((f) => f.name));
+  leftOut('dashboard', requested.dashboards, inputs<{ name: string }>('dashboard.create').map((d) => d.name));
+  if (requested.trackTeam && !plan.actions.some((a) => a.actionId === 'team.enable')) {
+    problems.push('team.enable: team tracking is in the approved summary but not in this plan. Add it.');
+  }
+
   if (!requested.trackTeam && plan.actions.some((a) => a.actionId === 'team.enable')) {
     problems.push('team.enable is not in the approved summary (team tracking was not requested). Remove it.');
   }
