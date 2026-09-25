@@ -55,3 +55,42 @@ describe('the consent answer has somewhere to go', () => {
     expect(state.done.join(' ')).toMatch(/agreed to be contacted/);
   });
 });
+
+describe('Sage does not go back over what is recorded', () => {
+  it('a question about something already on file is caught, however it is worded', async () => {
+    // All three are real questions from one production conversation, asked
+    // after "they just sit in the sheet, nobody follows up" was recorded.
+    const { asksHeldTopic } = await import('../packages/agents/src/interview.js');
+    const draft = { leadFlow: { whatHappensAfterNoAnswer: 'they sit in the sheet, nobody follows up' } };
+    for (const q of [
+      'What happens in that first hour after the first unanswered call?',
+      'When you say the leads sit after nobody answers — does anyone go back to those leads at all?',
+      "When a lead doesn't pick up, what happens next?",
+    ]) {
+      expect(asksHeldTopic(q, draft), q).toMatch(/does not pick up/);
+    }
+  });
+
+  it('but an open topic is left alone', async () => {
+    const { asksHeldTopic } = await import('../packages/agents/src/interview.js');
+    expect(asksHeldTopic('What happens after a lead does not answer?', {})).toBeNull();
+    expect(asksHeldTopic('Which states are you licensed in?', { leadFlow: { whatHappensAfterNoAnswer: 'x' } })).toBeNull();
+  });
+});
+
+describe('the owner ends the interview when they say so', () => {
+  it('"that\'s everything, please write up the summary" means finish — Sage asked another question in production', async () => {
+    const { wantsToFinish, briefing } = await import('../packages/agents/src/interview.js');
+    const history = [
+      { role: 'assistant', content: 'Has compliance cleared it?' },
+      { role: 'user', content: "Not yet. That's everything from me, please write up the summary." },
+    ];
+    expect(wantsToFinish(history)).toBe(true);
+    expect(briefing({}, history, { turnsTaken: 10, maxTurns: 24 })).toMatch(/asked you to finish/);
+  });
+
+  it('an ordinary answer does not', async () => {
+    const { wantsToFinish } = await import('../packages/agents/src/interview.js');
+    expect(wantsToFinish([{ role: 'user', content: 'Texas and Oklahoma, CE is current.' }])).toBe(false);
+  });
+});

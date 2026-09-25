@@ -15,6 +15,25 @@ const STEPS: { key: Screen; label: string }[] = [
   { key: 'plan', label: 'Build' },
 ];
 
+type Resume = { id: string; screen: Screen };
+const RESUME_KEY = 'monabright.resume';
+function readResume(): Resume | null {
+  try {
+    const raw = localStorage.getItem(RESUME_KEY);
+    return raw ? (JSON.parse(raw) as Resume) : null;
+  } catch {
+    return null;
+  }
+}
+function writeResume(value: Resume | null) {
+  try {
+    if (value) localStorage.setItem(RESUME_KEY, JSON.stringify(value));
+    else localStorage.removeItem(RESUME_KEY);
+  } catch {
+    // A private window: reloads start over, as they always did.
+  }
+}
+
 const ACCOUNT_REASON = 'Log in to open your CRM, or create an account and talk to Sage to build one.';
 
 export function App() {
@@ -54,8 +73,32 @@ export function App() {
     const path = window.location.pathname.replace(/\/+$/, '');
     if (path === '/login' || path === '/signup') {
       askToSignIn(ACCOUNT_REASON, openIfBuilt, 'landing', path === '/login' ? 'signin' : 'signup');
+      return;
     }
+    /**
+     * Back where they were after a reload.
+     *
+     * The conversation, summary and plan all live on the server; only the
+     * page forgot which one it was showing. A reload — or the browser
+     * discarding a background tab — used to drop the owner on the landing
+     * page mid-build, with no way back. Seen in production.
+     */
+    const saved = readResume();
+    if (!saved) return;
+    api
+      .get(saved.id)
+      .then((s) => {
+        setSession(s);
+        setScreen(saved.screen === 'leads' && !s.board ? 'plan' : saved.screen);
+      })
+      .catch(() => writeResume(null));
   }, []);
+
+  // Remember where they are, so a reload can come back to it.
+  useEffect(() => {
+    if (session && screen !== 'landing' && screen !== 'auth') writeResume({ id: session.id, screen });
+    if (!session) writeResume(null);
+  }, [session?.id, screen]);
 
   async function guard<T>(fn: () => Promise<T>): Promise<T | null> {
     setBusy(true);

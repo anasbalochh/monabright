@@ -104,7 +104,10 @@ const TOPICS: Topic[] = [
     id: 'whatBreaks',
     label: 'what actually happens when a lead does not pick up',
     paths: ['leadFlow.whatHappensAfterNoAnswer'],
-    asks: /\b(do(es)?n.?t (pick up|answer|respond)|no answer|goes? (quiet|cold)|after (that|the second)|what happens (then|next))\b/i,
+    // Broad on purpose: in production Sage re-asked this three ways that the
+    // narrower pattern missed ("nobody answers", "first unanswered call",
+    // "does anyone go back to those leads").
+    asks: /\b(do(es)?n.?t (pick up|answer|respond)|no(body)? answers?|unanswered|goes? (quiet|cold)|after (that|the (first|second))|what happens (then|next|after)|go(es)? back to (those|the|that) leads?|(leads?|they) (just )?sit|until (someone|somebody) remembers)\b/i,
   },
   {
     id: 'tools',
@@ -230,6 +233,14 @@ export function briefing(
 
   const lines: string[] = ['(Not from the owner. Where this conversation stands.)', ''];
 
+  if (wantsToFinish(history)) {
+    lines.push(
+      'The owner has asked you to finish. Record anything in their last message, then call ' +
+        'complete_diagnosis now. Do not ask another question.',
+      '',
+    );
+  }
+
   /**
    * After the summary is written.
    *
@@ -336,4 +347,33 @@ function question(text: string): Set<string> {
       .split(/\s+/)
       .filter((w) => w.length > 2 && !NOISE.has(w)),
   );
+}
+
+/**
+ * The topic a reply asks about, when that topic is already recorded.
+ *
+ * The briefing tells Sage what is recorded and not to ask it again; seen in
+ * production, she asked what happens after an unanswered call three times,
+ * each time worded differently, with the answer already on file. Caught here,
+ * after the fact, by the same topic patterns the briefing counts with.
+ */
+export function asksHeldTopic(next: string, draft: Record<string, unknown>): string | null {
+  const lines = next.split('\n').filter((line) => line.includes('?'));
+  const asked = lines.length ? lines[lines.length - 1]! : '';
+  if (!asked) return null;
+  for (const topic of TOPICS) {
+    if (topic.asks.test(asked) && held(draft, topic)) return topic.label;
+  }
+  return null;
+}
+
+/**
+ * Whether the owner has just said they are finished.
+ *
+ * "That's everything, please write up the summary" — and Sage asked another
+ * question anyway. Their word ends the interview.
+ */
+export function wantsToFinish(history: { role: string; content: string }[]): boolean {
+  const last = [...history].reverse().find((t) => t.role === 'user')?.content ?? '';
+  return /\b(that'?s (all|everything|it)|nothing (else|more)|(write|wrap)( it)? up|(write|make|give me) (the |my )?summary|summary now|let'?s finish|i'?m done)\b/i.test(last);
 }

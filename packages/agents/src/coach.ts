@@ -1,4 +1,4 @@
-import { briefing, isRepeat } from './interview.js';
+import { asksHeldTopic, briefing, isRepeat } from './interview.js';
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import { z } from 'zod';
 import {
@@ -150,7 +150,8 @@ and leading with it makes the whole conversation feel like a form.
    they meant, ask; do not fit it to the thread you happen to be on.
 
 7. Finish with one specific recommendation. Not three options. The one thing
-   that would help this agent most, and why.
+   that would help this agent most, and why. Say it to them — "you" — never their name in
+   the third person.
 
 8. You are the one with the expertise here. Never ask the owner what they
    want built, what you should ask next, what they need from you, or how you
@@ -711,8 +712,11 @@ export async function runCoachTurn(
    * third charge, and the briefing has already closed that subject, so what
    * comes back next turn will be different.
    */
-  if (isRepeat(result.text, history)) {
-    const again = await turn(deps, draft, history, result.text);
+  // The same, for a question about something already recorded but worded
+  // differently enough to slip past the word comparison.
+  const heldTopic = asksHeldTopic(result.text, draft.get() as Record<string, unknown>);
+  if (isRepeat(result.text, history) || heldTopic) {
+    const again = await turn(deps, draft, history, result.text, heldTopic ?? undefined);
     return again;
   }
 
@@ -724,6 +728,7 @@ async function turn(
   draft: DiagnosisDraft,
   history: { role: 'user' | 'assistant'; content: string }[],
   repeated?: string,
+  heldTopic?: string,
 ) {
   /**
    * What the model is told about its own conversation.
@@ -739,7 +744,9 @@ async function turn(
           content:
             briefing(draft.get(), history, { turnsTaken: history.length, maxTurns: MAX_TURNS }) +
             (repeated
-              ? `\n\nYou just wrote this, and it repeats a question already asked:\n"${repeated.slice(0, 300)}"\nAsk something else from the open list, or call complete_diagnosis.`
+              ? heldTopic
+                ? `\n\nYou just wrote this:\n"${repeated.slice(0, 300)}"\nIt asks about ${heldTopic}, which is already recorded. Do not ask about it again in any form. Ask about something still open, or call complete_diagnosis.`
+                : `\n\nYou just wrote this, and it repeats a question already asked:\n"${repeated.slice(0, 300)}"\nAsk something else from the open list, or call complete_diagnosis.`
               : ''),
         },
       ]
@@ -862,6 +869,8 @@ said was costing them, 1 or 2 is something they mentioned in passing.
 Lead with the thing that is actually costing them money, which is almost never
 the thing they mentioned first. Read what they said about follow-up after a
 lead does not pick up — that answer usually contains the whole diagnosis.
+
+Write the headline, the rationale and the expected outcome to the owner, as "you". They read this summary themselves; their own name in the third person ("Give Marcus a roster") reads as a note about them, not to them.
 
 One recommendation. Not three options, not a menu. The single change that
 would help this agent most, said in their terms, with the reason drawn from
@@ -995,7 +1004,11 @@ export async function judge(
           // The core every client gets — see withCore().
           submitted = {
             ...parsed.data,
-            requested: withCore(parsed.data.requested, { hasTargets: parsed.data.targets.length > 0 }),
+            requested: withCore(parsed.data.requested, {
+              hasTargets:
+                parsed.data.targets.length > 0 ||
+                Boolean((draft.get() as { goals?: { targets?: unknown[] } }).goals?.targets?.length),
+            }),
           };
           problems = [];
           return { accepted: true };
@@ -1019,7 +1032,14 @@ export async function judge(
     painPoints: value.painPoints,
     recommendation: value.recommendation,
     requested: value.requested,
-    goals: { targets: value.targets },
+    // Targets the conversation recorded are kept when the judgement names
+    // none: an empty list here wiped "$250,000 team premium" in production,
+    // and the dashboard came out with no target to measure against.
+    goals: {
+      targets: value.targets.length
+        ? value.targets
+        : ((draft.get() as { goals?: { targets?: unknown[] } }).goals?.targets ?? []),
+    },
   });
 
   return { ok: true, value, runId: result.runId };
