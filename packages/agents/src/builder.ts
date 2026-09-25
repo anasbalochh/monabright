@@ -1,6 +1,6 @@
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import { BuildPlan, MAX_PLAN_ACTIONS, type Diagnosis } from '@monabright/shared';
-import { catalog, previewPlan } from '@monabright/blocks';
+import { catalog, previewPlan, withCompliantWording } from '@monabright/blocks';
 import type { OrgDb } from '@monabright/db';
 import { builderKnowledgePrompt, planForShape, type BusinessShape } from '@monabright/knowledge';
 import { runAgent, type Tool } from './run.js';
@@ -50,8 +50,9 @@ owner in plain English, and then applies it.
    owner read and approved — and nothing else. Every pipeline, sequence, form,
    dashboard and custom field in the plan must be one listed there, under the
    SAME name. A plan with anything extra is sent back. What is always allowed
-   on top: consent.enable, notify.enable, a2p.register, the trigger that
-   starts a requested sequence, and the date field that trigger reads.
+   on top: consent.enable, notify.enable, the trigger that starts a
+   requested sequence, the date field that trigger reads — and a2p.register,
+   but only when a text (sms) sequence is requested.
 
    Read "painPoints" first. Every item under "requested" is there to answer one
    of them — a sequence answers leads going cold, a form answers leads having
@@ -290,6 +291,12 @@ export function beyondRequest(plan: BuildPlan, requested: Diagnosis['requested']
     [...requested.customFields.map((f) => f.key), ...readByTrigger],
   );
 
+  // Carrier registration is for text messages. With none requested it is a
+  // one-to-three-week review for nothing.
+  if (!requested.sequences.some((s) => s.channel === 'sms') && plan.actions.some((a) => a.actionId === 'a2p.register')) {
+    problems.push('a2p.register is only for text messages, and no text follow-up was requested. Remove it.');
+  }
+
   if (!requested.trackTeam && plan.actions.some((a) => a.actionId === 'team.enable')) {
     problems.push('team.enable is not in the approved summary (team tracking was not requested). Remove it.');
   }
@@ -299,6 +306,7 @@ export function beyondRequest(plan: BuildPlan, requested: Diagnosis['requested']
 export function submitPlanTool(
   onAccept: (plan: BuildPlan) => void,
   requested?: Diagnosis['requested'],
+  businessName = '',
 ): Tool {
   return {
     name: 'submit_plan',
@@ -340,6 +348,13 @@ export function submitPlanTool(
               '(a sequence and its trigger together) that it does not.',
           ],
         };
+      }
+      // Consent wording is written by code, never left to the model. See
+      // withCompliantWording in blocks.
+      for (const a of (input as { actions?: { actionId?: string; input?: unknown }[] })?.actions ?? []) {
+        if (a?.actionId === 'consent.enable') {
+          a.input = withCompliantWording((a.input ?? {}) as never, businessName);
+        }
       }
       const parsed = BuildPlan.safeParse(input);
       if (!parsed.success) {
@@ -408,7 +423,7 @@ export async function planBuild(db: OrgDb, diagnosis: Diagnosis): Promise<PlanRe
           scenarioBrief(diagnosis),
       },
     ],
-    tools: [submitPlanTool((plan) => (submitted = plan), diagnosis.requested)],
+    tools: [submitPlanTool((plan) => (submitted = plan), diagnosis.requested, diagnosis.business.legalName)],
   });
 
   if (!submitted) {

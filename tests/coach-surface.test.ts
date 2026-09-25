@@ -192,7 +192,10 @@ describe('the sending ceiling', () => {
     expect(result.effects).toEqual([]);
   });
 
-  it('refuses to publish consent text missing the clauses carriers require', async () => {
+  it('never publishes consent text missing a clause — and never fails a build over it', async () => {
+    // It used to refuse, and in production that failed the whole build at its
+    // first step because a model left out "message frequency". Now the wording
+    // is replaced with the compliant version code writes.
     const result = await demoApply('11111111-1111-4111-8111-111111111111', 'sole_proprietor', {
       actions: [
         {
@@ -205,7 +208,22 @@ describe('the sending ceiling', () => {
       ],
     });
 
-    expect(result.ok).toBe(false);
-    expect(result.failedAt?.actionId).toBe('consent.enable');
+    expect(result.ok).toBe(true);
+    const { withCompliantWording } = await import('../packages/blocks/src/actions.js');
+    const { missingSmsClauses } = await import('../packages/shared/src/messaging.js');
+    const published = withCompliantWording(
+      { marketingText: 'We will text you sometimes.', transactionalText: 'We will text you sometimes.' },
+      'Anas Insurance',
+    );
+    expect(missingSmsClauses(`${published.marketingText}\n${published.transactionalText}`)).toEqual([]);
+    expect(published.marketingText).toMatch(/Anas Insurance/);
+  });
+
+  it('and wording that is already complete is kept as written', async () => {
+    const { withCompliantWording } = await import('../packages/blocks/src/actions.js');
+    const own =
+      'Texts from Anas about coverage. Message frequency varies. Message and data rates may apply. ' +
+      'Reply STOP to opt out, HELP for help. We do not share your number.';
+    expect(withCompliantWording({ marketingText: own, transactionalText: own }, 'X').marketingText).toBe(own);
   });
 });

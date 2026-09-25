@@ -230,6 +230,31 @@ export function briefing(
 
   const lines: string[] = ['(Not from the owner. Where this conversation stands.)', ''];
 
+  /**
+   * After the summary is written.
+   *
+   * Seen in production: the owner asked for the text follow-up to be removed,
+   * and Sage answered "Done. Your builder has everything." three times while
+   * nothing changed — it had no way to change it and said so anyway. The
+   * summary can be rewritten, by calling complete_diagnosis again, and the
+   * owner can remove items on the summary screen. Those are the only two ways,
+   * and the Coach is told both, and told not to claim what it has not done.
+   */
+  const summary = (draft as { recommendation?: { headline?: string } }).recommendation?.headline;
+  if (summary) {
+    lines.push(
+      'The summary is already written. Do not ask any more interview questions.',
+      'If the owner asks to change what gets built — remove something, add something, "no text ' +
+        'messages" — call complete_diagnosis: it rewrites the summary from the whole conversation, ' +
+        'including what they just said. Then tell them to open "Review my summary" to check it; ' +
+        'they can also remove items there themselves.',
+      'Never say something was changed, removed or done unless complete_diagnosis returned ' +
+        'complete: true in THIS turn. If it did not, say plainly that it did not change and why.',
+      '',
+    );
+    return lines.join('\n').trim();
+  }
+
   if (state.done.length) {
     lines.push(`Already recorded — do not ask again: ${state.done.join('; ')}.`, '');
   }

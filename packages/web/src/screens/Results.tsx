@@ -1,5 +1,15 @@
 import { useMemo, useState } from 'react';
 import type { SessionView } from '../api.js';
+
+interface Requested {
+  pipelines: { name: string; stages: string[] }[];
+  sequences: { name: string; channel: 'sms' | 'email'; stepCount: number }[];
+  forms: { name: string }[];
+  dashboards: string[];
+  modules: string[];
+  trackTeam: boolean;
+  customFields: { key: string; label: string; kind: string; options?: string[] }[];
+}
 import { SelectField, TextField, type Confidence } from '../components/Field.js';
 
 /**
@@ -78,6 +88,33 @@ export function Results({
 
   const set = (k: keyof Form) => (v: string) => setForm((f) => ({ ...f, [k]: v }));
 
+  /**
+   * What will be built, which the owner can cut down before approving.
+   *
+   * It used to go to the build unseen. An owner who said "no text messages"
+   * after the summary was written had no way to act on it: Sage said "done",
+   * and the text sequence was built anyway. Removing is the whole of the
+   * editing here — adding something new is a conversation with Sage.
+   */
+  const [requested, setRequested] = useState<Requested>(() => ({
+    pipelines: d.requested?.pipelines ?? [],
+    sequences: d.requested?.sequences ?? [],
+    forms: d.requested?.forms ?? [],
+    dashboards: d.requested?.dashboards ?? [],
+    modules: d.requested?.modules ?? [],
+    trackTeam: d.requested?.trackTeam ?? false,
+    customFields: d.requested?.customFields ?? [],
+  }));
+  const drop = <K extends 'pipelines' | 'sequences' | 'forms' | 'dashboards' | 'customFields'>(key: K, i: number) =>
+    setRequested((r) => ({ ...r, [key]: (r[key] as unknown[]).filter((_, j) => j !== i) }));
+  const nothingLeft =
+    requested.pipelines.length +
+      requested.sequences.length +
+      requested.forms.length +
+      requested.dashboards.length +
+      requested.customFields.length ===
+      0 && !requested.trackTeam;
+
   const flagged = useMemo(
     () => session.needsConfirmation.filter((p) => !p.startsWith('requested.')),
     [session.needsConfirmation],
@@ -118,7 +155,7 @@ export function Results({
         rationale: form.rationale.trim(),
         expectedOutcome: form.expectedOutcome.trim(),
       },
-      requested: d.requested ?? { pipelines: [], sequences: [], forms: [], dashboards: [], modules: [] },
+      requested,
       // The owner's corrections are, by definition, told to us. Everything
       // they touched becomes high confidence; anything they left alone keeps
       // the Coach's own honest label.
@@ -198,6 +235,64 @@ export function Results({
             <TextField label="Why" value={form.rationale} onChange={set('rationale')} multiline />
             <TextField label="What changes" value={form.expectedOutcome} onChange={set('expectedOutcome')} multiline />
           </div>
+        </div>
+
+        <div className="card">
+          <h2>What will be built</h2>
+          <p className="sub">
+            Exactly this, and nothing else. Remove anything you do not want — to add something,
+            go back and tell Sage.
+          </p>
+          <ul className="buildlist">
+            {requested.pipelines.map((p, i) => (
+              <li key={`p${i}`}>
+                <span>
+                  <strong>Pipeline</strong> {p.name}
+                  <span className="dim"> — {p.stages.join(' → ')}</span>
+                </span>
+                <button className="linkish" onClick={() => drop('pipelines', i)}>Remove</button>
+              </li>
+            ))}
+            {requested.sequences.map((q, i) => (
+              <li key={`s${i}`}>
+                <span>
+                  <strong>{q.channel === 'sms' ? 'Text follow-up' : 'Email follow-up'}</strong> {q.name}
+                  <span className="dim"> — {q.stepCount} messages</span>
+                </span>
+                <button className="linkish" onClick={() => drop('sequences', i)}>Remove</button>
+              </li>
+            ))}
+            {requested.forms.map((f, i) => (
+              <li key={`f${i}`}>
+                <span><strong>Lead form</strong> {f.name}</span>
+                <button className="linkish" onClick={() => drop('forms', i)}>Remove</button>
+              </li>
+            ))}
+            {requested.dashboards.map((name, i) => (
+              <li key={`d${i}`}>
+                <span><strong>Dashboard</strong> {name}</span>
+                <button className="linkish" onClick={() => drop('dashboards', i)}>Remove</button>
+              </li>
+            ))}
+            {requested.customFields.map((f, i) => (
+              <li key={`c${i}`}>
+                <span><strong>Contact field</strong> {f.label}</span>
+                <button className="linkish" onClick={() => drop('customFields', i)}>Remove</button>
+              </li>
+            ))}
+            {requested.trackTeam && (
+              <li>
+                <span><strong>Team roster</strong> your agents, levels and CE dates</span>
+                <button className="linkish" onClick={() => setRequested((r) => ({ ...r, trackTeam: false }))}>
+                  Remove
+                </button>
+              </li>
+            )}
+          </ul>
+          {nothingLeft && <p className="err">Nothing is left to build. Keep at least one thing, or go back to Sage.</p>}
+          {requested.sequences.length > 0 && !requested.sequences.some((q) => q.channel === 'sms') && (
+            <p className="note" style={{ marginTop: 10 }}>No text messages will be sent, so no carrier registration is needed.</p>
+          )}
         </div>
 
         <div className="card">
@@ -310,7 +405,7 @@ export function Results({
         <div className="actions">
           <button className="btn plain" onClick={onBack}>Back to the conversation</button>
           <span className="spacer" />
-          <button className="btn" onClick={submit} disabled={busy}>
+          <button className="btn" onClick={submit} disabled={busy || nothingLeft}>
             {busy ? 'Checking…' : 'This is right — show me the build'}
           </button>
         </div>

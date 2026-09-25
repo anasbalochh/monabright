@@ -277,7 +277,7 @@ export const api = {
     signedIn('/api/auth/signup', { email, password, businessName }),
   signIn: (email: string, password: string) => signedIn('/api/auth/signin', { email, password }),
   /** The CRM this account already has, as a session the CRM screens can use. */
-  workspace: () => call<SessionView>('/api/workspace', {}),
+  workspace: () => call<SessionView | { built: false }>('/api/workspace', {}),
   /**
    * The channel is declared up front, not once the call connects.
    *

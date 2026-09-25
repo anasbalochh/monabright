@@ -155,6 +155,28 @@ export const REQUIRED_SMS_CLAUSES: { name: string; test: RegExp }[] = [
   { name: 'message and data rates', test: /(message and data|msg & data|msg and data) rates/i },
 ];
 
+/**
+ * Consent wording that carries every required clause, written by code.
+ *
+ * It used to be written by the Builder, and a build was refused at the first
+ * step whenever the model left a clause out — seen in production, with the
+ * owner told nothing more useful than the list of what was missing. This is
+ * compliance boilerplate; nothing about it improves by being generated.
+ */
+export function compliantConsent(businessName: string): { marketingText: string; transactionalText: string } {
+  const who = businessName.trim() || 'us';
+  const tail =
+    'Message frequency varies. Message and data rates may apply. Reply STOP to opt out, HELP for help. ' +
+    'Your mobile number will not be shared or sold to third parties.';
+  return {
+    marketingText:
+      `I agree to receive marketing text messages from ${who} at the number provided. ` +
+      `Consent is not a condition of purchase. ${tail}`,
+    transactionalText:
+      `I agree to receive text messages from ${who} about my enquiry and appointments. ${tail}`,
+  };
+}
+
 /** Which required clauses a piece of published wording is missing. */
 export function missingSmsClauses(text: string): string[] {
   return REQUIRED_SMS_CLAUSES.filter((c) => !c.test.test(text)).map((c) => c.name);

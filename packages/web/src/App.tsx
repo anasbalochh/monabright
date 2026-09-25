@@ -181,6 +181,7 @@ export function App() {
   const openWorkspace = () =>
     guard(async () => {
       const s = await api.workspace();
+      if (!('id' in s)) throw new Error('Nothing is built on this account yet. Talk to Sage to build it.');
       setSession(s);
       setScreen('leads');
     });
@@ -193,6 +194,7 @@ export function App() {
   const openIfBuilt = async () => {
     try {
       const s = await api.workspace();
+      if (!('id' in s)) return setScreen('landing');
       setSession(s);
       setScreen('leads');
     } catch {

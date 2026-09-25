@@ -886,3 +886,11 @@ button { font: inherit; }
 }
 .authtabs button.on { background: var(--paper-2); color: var(--ink); font-weight: 600; box-shadow: var(--shadow); }
 .who { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 10px; }
+
+.buildlist { list-style: none; padding: 0; margin: 14px 0 0; display: grid; gap: 8px; }
+.buildlist li {
+  display: flex; align-items: center; gap: 12px; justify-content: space-between;
+  padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--paper);
+  font-size: 14px;
+}
+.buildlist .dim { color: var(--muted); }

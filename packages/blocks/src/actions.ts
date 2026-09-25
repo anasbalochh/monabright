@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import {
   A2PUseCase,
+  compliantConsent,
   defineAction,
   fitsDailyCeiling,
   missingSmsClauses,
@@ -124,20 +125,44 @@ export const fieldDefine = defineAction({
  * Consent must exist before anything can send, so every messaging action
  * declares this as a dependency and the executor orders it first.
  */
+/** The owner's wording when it is complete, the compliant wording when it is not. */
+export function withCompliantWording(
+  input: { marketingText?: string; transactionalText?: string },
+  businessName: string,
+): { marketingText: string; transactionalText: string } {
+  const given = `${input.marketingText ?? ''}\n${input.transactionalText ?? ''}`;
+  if (input.marketingText && input.transactionalText && missingSmsClauses(given).length === 0) {
+    return { marketingText: input.marketingText, transactionalText: input.transactionalText };
+  }
+  return compliantConsent(businessName);
+}
+
 export const consentEnable = defineAction({
   id: 'consent.enable',
-  description: 'Turn on consent capture and publish the Privacy Policy and Terms pages.',
+  description:
+    'Turn on consent capture and publish the Privacy Policy and Terms pages. The wording is ' +
+    'written by code with every clause carriers require — pass an empty input: {}.',
   input: z.object({
-    marketingText: z.string().min(20),
-    transactionalText: z.string().min(20),
+    marketingText: z.string().optional(),
+    transactionalText: z.string().optional(),
   }),
   preview: () =>
     'Publish your Privacy Policy and Terms pages with the SMS wording carriers require, and turn on consent capture.',
-  async apply(ctx, input): Promise<Effect[]> {
+  async apply(ctx, rawInput): Promise<Effect[]> {
+    /**
+     * Wording that is missing a clause is replaced, not refused.
+     *
+     * A page still cannot go live missing a clause — that is the carrier
+     * rejection this prevents. But refusing meant the whole build failed at
+     * its first step, in production, because a model left out "message
+     * frequency". The compliant wording is boilerplate with the business name
+     * in it, so code writes it, and nothing incomplete is ever published.
+     */
+    const org = await ctx.db.selectOne<{ legal_name: string | null; name: string | null }>('orgs', {
+      id: ctx.orgId,
+    });
+    const input = withCompliantWording(rawInput, org?.legal_name ?? org?.name ?? '');
     const missing = missingSmsClauses(`${input.marketingText}\n${input.transactionalText}`);
-    // A page cannot go live missing a clause. This is the publish gate that
-    // prevents the most common carrier rejection — and naming what is missing
-    // is the difference between a fixable error and a mystery.
     if (missing.length) {
       throw new Error(`Consent text is missing required SMS clauses: ${missing.join(', ')}`);
     }

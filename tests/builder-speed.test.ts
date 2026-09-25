@@ -361,3 +361,33 @@ describe('the build is the summary the owner approved, nothing more', () => {
     expect(scenarioBrief).toBeTypeOf('function');
   });
 });
+
+describe('after the summary is written', () => {
+  it('Sage is told how a change is actually made, and not to claim one it did not make', async () => {
+    // Seen: "Done. Your builder has everything." three times, nothing changed.
+    const { briefing } = await import('../packages/agents/src/interview.js');
+    const note = briefing(
+      { recommendation: { headline: 'A pipeline and a text follow-up' } },
+      [{ role: 'user', content: 'remove the texts' }],
+      { turnsTaken: 30, maxTurns: 24 },
+    );
+    expect(note).toMatch(/call complete_diagnosis/);
+    expect(note).toMatch(/Never say something was changed/);
+    expect(note).toMatch(/Do not ask any more interview questions/);
+  });
+
+  it('carrier registration is refused when no text follow-up was asked for', async () => {
+    const { beyondRequest } = await import('../packages/agents/src/builder.js');
+    const emailOnly = {
+      pipelines: [],
+      sequences: [{ name: 'Follow-Up Email', channel: 'email' as const, stepCount: 3 }],
+      forms: [],
+      dashboards: [],
+      modules: [],
+      trackTeam: false,
+      customFields: [],
+    };
+    const problems = beyondRequest({ actions: [{ actionId: 'a2p.register', input: {} }] } as never, emailOnly);
+    expect(problems.join(' ')).toMatch(/only for text messages/);
+  });
+});

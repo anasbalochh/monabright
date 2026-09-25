@@ -127,10 +127,11 @@ describe('coming back to a CRM already built', () => {
     expect((await call('POST', '/api/workspace', {})).status).toBe(401);
   });
 
-  it('says so plainly when the account has nothing built yet', async () => {
+  it('a new account with nothing built is an ordinary answer, not an error', async () => {
+    // It was a 404, and a brand-new owner saw it in red in the console.
     const reply = await call('POST', '/api/workspace', {}, as('token-b'));
-    expect(reply.status).toBe(404);
-    expect((reply.body as { error: string }).error).toMatch(/Nothing is built/);
+    expect(reply.status).toBe(200);
+    expect(reply.body).toEqual({ built: false });
   });
 
   it('opens the account\'s own CRM, at the built stage, for that account only', async () => {

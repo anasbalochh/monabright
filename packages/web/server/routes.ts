@@ -234,8 +234,9 @@ async function route(
     const allowed = await requires(headers, 'read');
     if (!allowed.ok) return { status: allowed.status, body: { error: allowed.error } };
 
+    // Nothing built yet is an ordinary state for a new account, not an error.
     const board = await boardFor(allowed.identity.orgId);
-    if (!board) return bad('Nothing is built on this account yet. Talk to Sage to build it.', 404);
+    if (!board) return ok({ built: false });
 
     const session = createSession('live', 'text');
     session.orgId = allowed.identity.orgId;
@@ -523,9 +524,24 @@ async function route(
       session.scriptAttempt = turn.nextAttempt;
       session.history.push({ role: 'assistant', content: turn.reply, at: Date.now() });
     } else {
+      const before = JSON.stringify(session.draft.get().requested ?? null);
       const { reply, runId } = await liveTurn(session, session.draft);
       session.history.push({ role: 'assistant', content: reply, at: Date.now() });
       session.runIds.push(runId);
+
+      /**
+       * The summary changed after it was approved, so the approval is stale.
+       *
+       * The owner asked Sage for a change after approving; building the old
+       * plan anyway is exactly what they complained about. Nothing built is
+       * touched — only an approval and a plan that no longer match.
+       */
+      const changed = JSON.stringify(session.draft.get().requested ?? null) !== before;
+      if (changed && session.stage !== 'built') {
+        session.approved = undefined;
+        session.plan = undefined;
+        session.stage = 'talking';
+      }
     }
     return ok(view(session));
   }

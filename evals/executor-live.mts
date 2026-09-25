@@ -170,15 +170,18 @@ try {
           actionId: 'pipeline.create',
           input: { name: 'Doomed pipeline', stages: ['One', 'Two'] },
         },
-        // ...and this one throws inside apply(), because the consent wording
-        // is missing the clauses a carrier looks for. A real refusal, not a
-        // simulated one.
+        // ...and so does this one...
         {
-          actionId: 'consent.enable',
-          input: {
-            marketingText: 'You agree to receive messages from us about things.',
-            transactionalText: 'We may contact you about your application at times.',
-          },
+          actionId: 'field.define',
+          input: { key: 'doomed_field', label: 'Doomed field', kind: 'text' },
+        },
+        // ...and this one throws inside apply(), because it filters on a
+        // field nobody defined. A real refusal, not a simulated one. (This
+        // used to be consent wording with clauses missing; that wording is
+        // now replaced with compliant text instead of refused.)
+        {
+          actionId: 'segment.create',
+          input: { name: 'Doomed group', custom: { key: 'never_defined', equals: 'x' } },
         },
       ],
     });
@@ -186,7 +189,7 @@ try {
     ok('a plan with a bad step is refused', !result.ok);
     ok(
       'and it says which step failed',
-      result.failedAt?.actionId === 'consent.enable',
+      result.failedAt?.actionId === 'segment.create',
       result.failedAt?.error?.slice(0, 80),
     );
 
