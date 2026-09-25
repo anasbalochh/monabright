@@ -32,6 +32,14 @@ export function planProblems(steps: Step[]): string[] {
   const pipelines = inputs<PipelineInput>('pipeline.create');
   const problems: string[] = [];
 
+  // Two sequences under one name: a trigger could only ever find one of them.
+  const seen = new Set<string>();
+  for (const s of sequences) {
+    const k = s.name.trim().toLowerCase();
+    if (seen.has(k)) problems.push(`two sequences are named "${s.name}". Give each its own name.`);
+    seen.add(k);
+  }
+
   // A trigger naming a sequence the plan does not build.
   const built = new Set(sequences.map((s) => s.name));
   for (const t of triggers) {

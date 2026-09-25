@@ -350,3 +350,29 @@ export function remedyLines(
 export function unaddressedPains(painPoints: PainPoint[], requested: Requested): RemedyLine[] {
   return remedyLines(painPoints, requested).filter((l) => !l.addressed && l.severity >= 3);
 }
+
+/**
+ * Every requested follow-up under its own name.
+ *
+ * Seen in production: a text and an email follow-up both called "Bought lead
+ * follow-up". A trigger starts a sequence by name, so the build failed looking
+ * one up and found two. Done in code at approval — the owner has already read
+ * the names, and adding "(text)" or "(email)" changes nothing they decided.
+ */
+export function distinctSequenceNames(requested: Requested): Requested {
+  const count = new Map<string, number>();
+  for (const s of requested.sequences) {
+    const k = s.name.trim().toLowerCase();
+    count.set(k, (count.get(k) ?? 0) + 1);
+  }
+  const taken = new Set<string>();
+  const sequences = requested.sequences.map((s) => {
+    let name = s.name.trim();
+    if ((count.get(name.toLowerCase()) ?? 0) > 1) name = `${name} (${s.channel === 'sms' ? 'text' : 'email'})`;
+    let unique = name;
+    for (let i = 2; taken.has(unique.toLowerCase()); i++) unique = `${name} ${i}`;
+    taken.add(unique.toLowerCase());
+    return { ...s, name: unique };
+  });
+  return { ...requested, sequences };
+}

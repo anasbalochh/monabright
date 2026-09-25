@@ -4,6 +4,7 @@ import {
   Requested,
   fieldsNeedingConfirmation,
   remedyLines,
+  distinctSequenceNames,
 } from '@monabright/shared';
 import { randomUUID } from 'node:crypto';
 import {
@@ -561,7 +562,11 @@ async function route(
         problems: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
       });
     }
-    session.approved = parsed.data;
+    session.approved = { ...parsed.data, requested: distinctSequenceNames(parsed.data.requested) };
+    // A new approval means a new plan and a new build. The last build's
+    // refusal is about a plan that no longer exists.
+    session.plan = undefined;
+    session.built = undefined;
     // entityType decides the SMS ceiling sequence.create enforces, so the org
     // has to carry the tier before /plan runs — not after the build.
     if (session.mode === 'live') await syncLiveOrg(session, parsed.data);

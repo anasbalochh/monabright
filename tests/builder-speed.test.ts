@@ -410,3 +410,33 @@ describe('only what this deployment actually has', () => {
     expect(beyondRequest(plan, sms, true)).toEqual([]);
   });
 });
+
+describe('two follow-ups under one name', () => {
+  it('are told apart at approval, so a trigger can find each — seen: the build failed on it', async () => {
+    const { distinctSequenceNames } = await import('../packages/shared/src/diagnosis.js');
+    const out = distinctSequenceNames({
+      pipelines: [],
+      sequences: [
+        { name: 'Bought lead follow-up', channel: 'sms', stepCount: 5 },
+        { name: 'Bought lead follow-up', channel: 'email', stepCount: 5 },
+        { name: 'Referral thank-you', channel: 'email', stepCount: 1 },
+      ],
+      forms: [],
+      dashboards: [],
+      modules: [],
+      trackTeam: false,
+      customFields: [],
+    });
+    expect(out.sequences.map((s) => s.name)).toEqual([
+      'Bought lead follow-up (text)',
+      'Bought lead follow-up (email)',
+      'Referral thank-you',
+    ]);
+  });
+
+  it('and a plan that still has two is sent back', async () => {
+    const { planProblems } = await import('../packages/blocks/src/plan-checks.js');
+    const seq = (name: string) => ({ action: { id: 'sequence.create' }, input: { name } });
+    expect(planProblems([seq('A'), seq('a')]).join(' ')).toMatch(/two sequences are named/);
+  });
+});
