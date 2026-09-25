@@ -255,6 +255,19 @@ const MUTATIONS = [
     from: '    if (!target) return { ok: false, error:',
     to: '    if (false) return { ok: false, error:',
   },
+  // ------------------------------------------------ the Builder's 60 seconds
+  {
+    name: 'an accepted plan no longer ends the run',
+    file: 'packages/agents/src/run.ts',
+    from: '          if (opts.stopWhen?.(call.name, out)) done = true;',
+    to: '          void 0;',
+  },
+  {
+    name: 'the Builder is shown action names but not what they take',
+    file: 'packages/agents/src/builder.ts',
+    from: '\\n  input: ${inputShape(a)}',
+    to: '',
+  },
 ];
 
 const fast = process.argv.includes('--fast');

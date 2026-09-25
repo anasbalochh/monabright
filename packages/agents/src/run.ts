@@ -96,6 +96,16 @@ export interface RunOptions {
   maxTurns?: number;
   maxTokens?: number;
   /**
+   * Ends the run as soon as a tool call has produced the result it was for.
+   *
+   * Without it the loop goes on until the model stops calling tools, and a
+   * model that has just been told "accepted" sometimes submits again anyway.
+   * Measured on the Builder: a plan was accepted on the third call and a
+   * fourth was made, written in full, and rejected — a wasted round trip on
+   * the one request that was already too slow for its host.
+   */
+  stopWhen?: (toolName: string, result: unknown) => boolean;
+  /**
    * How hard the model should think before answering.
    *
    * Not a tuning knob — it is the difference between an answer and nothing.
@@ -376,6 +386,7 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
       }
 
       const results: Anthropic.ToolResultBlockParam[] = [];
+      let done = false;
       for (const call of calls) {
         const tool = tools.find((t) => t.name === call.name);
         if (!tool) {
@@ -385,6 +396,7 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
         try {
           const out = await tool.run(call.input);
           results.push({ type: 'tool_result', tool_use_id: call.id, content: JSON.stringify(out ?? { ok: true }) });
+          if (opts.stopWhen?.(call.name, out)) done = true;
         } catch (err) {
           // Tool errors are returned to the model, not thrown. A validation
           // failure is normal input here — the model corrects and retries.
@@ -397,6 +409,14 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
         }
       }
       messages.push({ role: 'user', content: results });
+
+      // The result it was for has arrived. Recorded and returned here rather
+      // than after another model call that could only repeat it.
+      if (done) {
+        const cost = costUsd(model, usage);
+        await finish(opts.db, runId, messages, usage, cost, started, 'ok');
+        return { runId, text: '', messages, costUsd: cost };
+      }
     }
 
     // The loop ran out of turns. Everything up to here is already paid for —

@@ -1,3 +1,4 @@
+import { zodToJsonSchema } from 'zod-to-json-schema';
 import { BuildPlan, type Diagnosis } from '@monabright/shared';
 import { catalog, previewPlan } from '@monabright/blocks';
 import type { OrgDb } from '@monabright/db';
@@ -13,6 +14,29 @@ import { runAgent } from './run.js';
  * Note there are no tools here beyond one that submits a plan — the Builder
  * has no way to reach the database even if it tried.
  */
+
+/**
+ * An action's input, as the schema the executor will check it against.
+ *
+ * The catalog used to list each action's id and description and nothing else,
+ * and submit_plan declared `input` as any object — so the Builder guessed the
+ * field names and learned them from rejections, one round trip at a time.
+ * Measured: four submissions for one plan, the first three refused for things
+ * like a field kind of "birthday" (a trigger kind) and a trigger with no name.
+ * On Haiku that was 46 seconds against a 60-second host limit.
+ *
+ * About 1,650 tokens for the whole catalog, in the system prompt, which is
+ * cached — against roughly 1,500 output tokens and a full model call for every
+ * rejection it prevents.
+ */
+function inputShape(action: { input: unknown }): string {
+  const schema = zodToJsonSchema(action.input as never, {
+    target: 'openApi3',
+    $refStrategy: 'none',
+  }) as Record<string, unknown>;
+  delete schema.$schema;
+  return JSON.stringify(schema);
+}
 
 const SYSTEM = `You turn a diagnosis into a build plan for a CRM.
 
@@ -110,9 +134,14 @@ owner in plain English, and then applies it.
 
 # Catalog
 
+Each action's input must match the schema given with it exactly — the
+field names, which fields are required, and the allowed values. A plan that
+does not match is sent back, and every round trip is time the owner spends
+waiting. At most 20 actions in one plan.
+
 ${catalog
   .all()
-  .map((a) => `- ${a.id}: ${a.description}`)
+  .map((a) => `- ${a.id}: ${a.description}\n  input: ${inputShape(a)}`)
   .join('\n')}
 
 ${builderKnowledgePrompt()}
@@ -147,6 +176,11 @@ function shapeFromDiagnosis(d: Diagnosis): BusinessShape {
     country: 'US',
     partTime: false,
   };
+}
+
+/** What the Builder is told, for the tests that check it is told enough. */
+export function builderSystemPrompt(): string {
+  return SYSTEM;
 }
 
 /**
@@ -205,6 +239,10 @@ export async function planBuild(db: OrgDb, diagnosis: Diagnosis): Promise<PlanRe
     agent: 'builder',
     system: SYSTEM,
     maxTurns: 4,
+    // Accepted is the end of the job. See stopWhen in run.ts for the wasted
+    // fourth call this prevents.
+    stopWhen: (tool, result) =>
+      tool === 'submit_plan' && (result as { accepted?: boolean } | null)?.accepted === true,
     /**
      * Room to write the whole plan in one call.
      *
