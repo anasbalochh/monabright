@@ -161,13 +161,11 @@ export function Leads({
  * message silently refuses.
  */
 function Consent({ records }: { records: ConsentRecord[] }) {
-  const granted = records.filter((r) => r.granted);
-  if (!granted.length) return <div className="noconsent">No texting consent — call only</div>;
-  return (
-    <div className="hasconsent">
-      Texting OK · {granted.map((r) => r.kind).join(', ')}
-    </div>
-  );
+  // By channel: a lead who agreed to email only was labelled "Texting OK".
+  const granted = new Set(records.filter((r) => r.granted).map((r) => r.channel));
+  if (!granted.size) return <div className="noconsent">No consent yet — call only</div>;
+  const ok = [granted.has('sms') && 'Texting', granted.has('email') && 'Email'].filter(Boolean).join(' + ');
+  return <div className="hasconsent">{ok} OK</div>;
 }
 
 /** The stage after this one, or null at the end of the pipeline. */
