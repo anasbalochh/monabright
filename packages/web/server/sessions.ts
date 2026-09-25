@@ -186,9 +186,17 @@ export function sessionForCall(callId: string, mode: Mode): Session {
  */
 export async function getSession(id: string): Promise<Session | undefined> {
   sweep();
-  const cached = sessions.get(id);
-  if (cached) return cached;
-  if (!persistent()) return undefined;
+  /**
+   * The database is the truth whenever there is one; the cache is not.
+   *
+   * It used to return this instance's cached copy whenever it had one. On a
+   * serverless host several instances serve one conversation, so an instance
+   * that last saw it at turn two answered turn ten from turn two — and wrote
+   * that back. Seen in production: an owner's conversation shrank to four
+   * messages mid-interview. One read per request is the price of not losing
+   * what somebody said.
+   */
+  if (!persistent()) return sessions.get(id);
 
   const stored = await readSession(id);
   if (!stored) return undefined;

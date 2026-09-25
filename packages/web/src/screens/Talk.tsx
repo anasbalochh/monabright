@@ -75,6 +75,8 @@ export function Talk({
   onRefresh(): void;
 }) {
   const [text, setText] = useState('');
+  /** What they just sent, shown in the thread while Sage answers. */
+  const [sent, setSent] = useState<string | null>(null);
   const [missed, setMissed] = useState(false);
   const [showCaptured, setShowCaptured] = useState(false);
   const endRef = useRef<HTMLDivElement>(null);
@@ -128,19 +130,22 @@ export function Talk({
   }, [session.history.length, busy, voice]);
 
   /**
-   * Clears the box only once the message has actually landed.
+   * Their message goes into the thread the moment they send it.
    *
-   * It used to clear first. So when a turn failed — a routing fault, a
-   * spending limit, the model busy — what they had typed was gone, no reply
-   * came, and the only sign anything had happened was that their words had
-   * disappeared. From the owner's side that is Sage not listening.
+   * It used to wait in the box until Sage had answered, so the owner watched
+   * Sage "typing" under a message that looked unsent. Now it moves to the
+   * thread straight away; if the turn fails, it comes back to the box so
+   * nothing they typed is lost.
    */
   async function send() {
     const message = text.trim();
     if (!message || busy) return;
     setMissed(false);
+    setSent(message);
+    setText('');
     const landed = await onSend(message);
-    if (landed !== false) setText('');
+    setSent(null);
+    if (landed === false) setText(message);
   }
 
   function listenAgain() {
@@ -181,6 +186,7 @@ export function Talk({
           </div>
         ))}
         {voice === 'vapi' && pending && <div className="say user pending">{pending}</div>}
+        {busy && sent && <div className="say user">{sent}</div>}
         {busy && <div className="say assistant thinking">…</div>}
         <div ref={endRef} />
       </div>
