@@ -106,6 +106,21 @@ export interface RunOptions {
    */
   stopWhen?: (toolName: string, result: unknown) => boolean;
   /**
+   * The run's output is a tool call, so ending in prose earns one reminder.
+   *
+   * Seen on the Builder: Haiku wrote 780 tokens describing the plan it would
+   * build and ended its turn without submitting it — a finished,
+   * successful-looking run with no plan.
+   *
+   * Not a forced tool_choice, which was tried and measured worse. Forced to
+   * call the tool straight away, Haiku skipped the prose in which it had been
+   * narrowing the scope, and submitted every pattern it was shown: 22 to 25
+   * actions against a limit of 20, three and four rejections in a row, one
+   * run with no plan at the end of 93 seconds. The prose is where the choosing
+   * happens; the reminder keeps it and still gets the call.
+   */
+  mustCallTool?: boolean;
+  /**
    * How hard the model should think before answering.
    *
    * Not a tuning knob — it is the difference between an answer and nothing.
@@ -294,6 +309,7 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
   });
 
   try {
+    let reminded = false;
     for (let turn = 0; turn < (opts.maxTurns ?? 12); turn++) {
       const call = opts.create ?? ((req) => anthropic().messages.create(req));
       const res = await call({
@@ -366,6 +382,19 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
       const truncated = res.stop_reason === 'max_tokens';
 
       const calls = res.content.filter((b): b is Anthropic.ToolUseBlock => b.type === 'tool_use');
+
+      // Prose where a tool call was the job. Asked once, in the same run, to
+      // submit what it just described. See mustCallTool for why this is a
+      // reminder and not a forced tool choice.
+      if (calls.length === 0 && opts.mustCallTool && !truncated && !reminded && tools.length > 0) {
+        reminded = true;
+        messages.push({
+          role: 'user',
+          content: `Now submit it: call ${tools.map((t) => t.name).join(' or ')}. Do not reply in prose.`,
+        });
+        continue;
+      }
+
       if (calls.length === 0) {
         const text = res.content
           .filter((b): b is Anthropic.TextBlock => b.type === 'text')

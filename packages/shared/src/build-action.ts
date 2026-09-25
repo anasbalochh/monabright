@@ -90,8 +90,11 @@ export const PlannedAction = z.object({
 });
 export type PlannedAction = z.infer<typeof PlannedAction>;
 
+/** The most actions one plan may carry. Stated to the Builder, not left for it to discover. */
+export const MAX_PLAN_ACTIONS = 20;
+
 export const BuildPlan = z.object({
-  actions: z.array(PlannedAction).min(1).max(20),
+  actions: z.array(PlannedAction).min(1).max(MAX_PLAN_ACTIONS),
 });
 export type BuildPlan = z.infer<typeof BuildPlan>;
 

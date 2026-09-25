@@ -55,15 +55,58 @@ export const pipelineCreate = defineAction({
   },
 });
 
+/** Columns on contacts, as letters only, so "First Name", first_name and firstname all match. */
+const BUILT_IN_CONTACT_FIELDS = new Set([
+  'firstname',
+  'lastname',
+  'name',
+  'fullname',
+  'email',
+  'emailaddress',
+  'phone',
+  'phonenumber',
+  'mobile',
+  'mobilenumber',
+  'timezone',
+  'source',
+]);
+
 export const fieldDefine = defineAction({
   id: 'field.define',
-  description: 'Add a custom field to contact records.',
-  input: z.object({
-    key: z.string().regex(/^[a-z][a-z0-9_]{1,38}$/, 'key must be lower_snake_case'),
-    label: z.string().min(1).max(60),
-    kind: z.enum(['text', 'number', 'date', 'select', 'boolean']),
-    options: z.array(z.string()).max(20).default([]),
-  }),
+  description:
+    'Add a custom field to contact records. Every contact already has first name, last name, ' +
+    'email, phone, timezone and source — never define those; define only what is specific to this business.',
+  input: z
+    .object({
+      key: z.string().regex(/^[a-z][a-z0-9_]{1,38}$/, 'key must be lower_snake_case'),
+      label: z.string().min(1).max(60),
+      kind: z.enum(['text', 'number', 'date', 'select', 'boolean']),
+      options: z.array(z.string()).max(20).default([]),
+    })
+    /**
+     * A field the contact already has.
+     *
+     * Seen in production: a plan that defined "First Name" and "Last Name" as
+     * custom fields. The contact has those as columns, so the build would
+     * have put a second, empty name box on every record, and forms and
+     * messages would have read one while the owner filled in the other.
+     * Checked on the key and the label both — "fname" labelled "First Name"
+     * is the same mistake.
+     */
+    .superRefine((input, ctx) => {
+      const builtIn = [input.key, input.label]
+        .map((s) => s.toLowerCase().replace(/[^a-z]/g, ''))
+        .find((s) => BUILT_IN_CONTACT_FIELDS.has(s));
+      if (builtIn) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['key'],
+          message:
+            `"${input.label}" is already on every contact (first name, last name, email, phone, ` +
+            'timezone and source are built in). Remove this step.',
+        });
+      }
+    }),
   preview: ({ label, kind }) => `Add a ${kind} field "${label}" to every contact.`,
   async apply(ctx, input): Promise<Effect[]> {
     // Unique on (org_id, key). A field already defined is a field already

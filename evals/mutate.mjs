@@ -268,6 +268,23 @@ const MUTATIONS = [
     from: '\\n  input: ${inputShape(a)}',
     to: '',
   },
+  {
+    name: 'a plan can define a name field the contact already has',
+    file: 'packages/blocks/src/actions.ts',
+    from: '      if (builtIn) {',
+    to: '      if (false) {',
+  },  {
+    name: 'a plan that ends in prose is no longer asked to submit',
+    file: 'packages/agents/src/run.ts',
+    from: '      if (calls.length === 0 && opts.mustCallTool && !truncated && !reminded && tools.length > 0) {',
+    to: '      if (false) {',
+  },
+  {
+    name: 'an oversized plan is refused without saying by how much',
+    file: 'packages/agents/src/builder.ts',
+    from: '      if (count > MAX_PLAN_ACTIONS) {',
+    to: '      if (false) {',
+  },
 ];
 
 const fast = process.argv.includes('--fast');

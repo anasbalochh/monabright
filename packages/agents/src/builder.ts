@@ -1,9 +1,9 @@
 import { zodToJsonSchema } from 'zod-to-json-schema';
-import { BuildPlan, type Diagnosis } from '@monabright/shared';
+import { BuildPlan, MAX_PLAN_ACTIONS, type Diagnosis } from '@monabright/shared';
 import { catalog, previewPlan } from '@monabright/blocks';
 import type { OrgDb } from '@monabright/db';
 import { builderKnowledgePrompt, planForShape, type BusinessShape } from '@monabright/knowledge';
-import { runAgent } from './run.js';
+import { runAgent, type Tool } from './run.js';
 
 /**
  * The Builder.
@@ -137,7 +137,8 @@ owner in plain English, and then applies it.
 Each action's input must match the schema given with it exactly — the
 field names, which fields are required, and the allowed values. A plan that
 does not match is sent back, and every round trip is time the owner spends
-waiting. At most 20 actions in one plan.
+waiting. At most ${MAX_PLAN_ACTIONS} actions in one plan — when the patterns add up to more,
+build what the diagnosis asks for first and leave the rest out.
 
 ${catalog
   .all()
@@ -230,6 +231,66 @@ export interface PlanResult {
   runId: string;
 }
 
+/**
+ * The one tool the Builder has. Checks a plan against the catalog as it is
+ * submitted, so problems go back to the model inside the same run.
+ */
+export function submitPlanTool(onAccept: (plan: BuildPlan) => void): Tool {
+  return {
+    name: 'submit_plan',
+    description: 'Submit the ordered list of build actions.',
+    input_schema: {
+      type: 'object',
+      properties: {
+        actions: {
+          type: 'array',
+          maxItems: MAX_PLAN_ACTIONS,
+          items: {
+            type: 'object',
+            properties: {
+              actionId: { type: 'string' },
+              input: { type: 'object' },
+            },
+            required: ['actionId', 'input'],
+          },
+        },
+      },
+      required: ['actions'],
+    },
+    async run(input) {
+      /**
+       * Over the limit, said with the numbers.
+       *
+       * zod's own message is "Array must contain at most 20 element(s)",
+       * which does not say how far over. Measured: the Builder answered it
+       * by dropping one action at a time — 25, 24, 23, 22 — four rejected
+       * plans and no plan at the end.
+       */
+      const count = (input as { actions?: unknown[] } | null)?.actions?.length ?? 0;
+      if (count > MAX_PLAN_ACTIONS) {
+        return {
+          accepted: false,
+          problems: [
+            `This plan has ${count} actions and the limit is ${MAX_PLAN_ACTIONS}. Remove at least ` +
+              `${count - MAX_PLAN_ACTIONS}: keep what the diagnosis asks for, drop whole patterns ` +
+              '(a sequence and its trigger together) that it does not.',
+          ],
+        };
+      }
+      const parsed = BuildPlan.safeParse(input);
+      if (!parsed.success) {
+        return { accepted: false, problems: parsed.error.issues.map((i) => i.message) };
+      }
+      // Validate against the catalog here so the model can correct itself
+      // in the same run rather than producing a plan we reject later.
+      const check = previewPlan(parsed.data);
+      if (!check.ok) return { accepted: false, problems: check.errors };
+      onAccept(parsed.data);
+      return { accepted: true, preview: check.lines };
+    },
+  };
+}
+
 export async function planBuild(db: OrgDb, diagnosis: Diagnosis): Promise<PlanResult> {
   let submitted: unknown = null;
 
@@ -243,6 +304,9 @@ export async function planBuild(db: OrgDb, diagnosis: Diagnosis): Promise<PlanRe
     // fourth call this prevents.
     stopWhen: (tool, result) =>
       tool === 'submit_plan' && (result as { accepted?: boolean } | null)?.accepted === true,
+    // The plan is the only output. Without this Haiku once described the plan
+    // in prose and stopped, and the owner was told no valid plan was made.
+    mustCallTool: true,
     /**
      * Room to write the whole plan in one call.
      *
@@ -276,41 +340,7 @@ export async function planBuild(db: OrgDb, diagnosis: Diagnosis): Promise<PlanRe
           scenarioBrief(diagnosis),
       },
     ],
-    tools: [
-      {
-        name: 'submit_plan',
-        description: 'Submit the ordered list of build actions.',
-        input_schema: {
-          type: 'object',
-          properties: {
-            actions: {
-              type: 'array',
-              items: {
-                type: 'object',
-                properties: {
-                  actionId: { type: 'string' },
-                  input: { type: 'object' },
-                },
-                required: ['actionId', 'input'],
-              },
-            },
-          },
-          required: ['actions'],
-        },
-        async run(input) {
-          const parsed = BuildPlan.safeParse(input);
-          if (!parsed.success) {
-            return { accepted: false, problems: parsed.error.issues.map((i) => i.message) };
-          }
-          // Validate against the catalog here so the model can correct itself
-          // in the same run rather than producing a plan we reject later.
-          const check = previewPlan(parsed.data);
-          if (!check.ok) return { accepted: false, problems: check.errors };
-          submitted = parsed.data;
-          return { accepted: true, preview: check.lines };
-        },
-      },
-    ],
+    tools: [submitPlanTool((plan) => (submitted = plan))],
   });
 
   if (!submitted) {
