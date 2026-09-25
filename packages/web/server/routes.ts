@@ -594,7 +594,27 @@ async function route(
         problems: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
       });
     }
-    session.approved = { ...parsed.data, requested: distinctSequenceNames(parsed.data.requested) };
+    /**
+     * What the screen did not send is taken from what Sage recorded.
+     *
+     * The summary screen used to leave goals and operations out of what it
+     * submitted, so every approved diagnosis lost the owner's targets and
+     * channels, and every dashboard came out with nothing to measure. Fixed on
+     * the screen too; this makes it impossible for a client to lose them.
+     */
+    const recorded = session.draft.get() as { goals?: { targets?: unknown[] }; operations?: Record<string, unknown> };
+    const goals = parsed.data.goals.targets.length || parsed.data.goals.twelveMonths
+      ? parsed.data.goals
+      : { ...parsed.data.goals, ...(recorded.goals ?? {}) };
+    const empty = (v: unknown) => v === undefined || v === null || v === '' || (Array.isArray(v) && v.length === 0);
+    const operations: Record<string, unknown> = { ...(recorded.operations ?? {}) };
+    for (const [k, v] of Object.entries(parsed.data.operations)) if (!empty(v)) operations[k] = v;
+    session.approved = {
+      ...parsed.data,
+      goals: goals as typeof parsed.data.goals,
+      operations: operations as typeof parsed.data.operations,
+      requested: distinctSequenceNames(parsed.data.requested),
+    };
     // A new approval means a new plan and a new build. The last build's
     // refusal is about a plan that no longer exists.
     session.plan = undefined;

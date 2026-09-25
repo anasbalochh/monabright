@@ -149,6 +149,11 @@ export function Results({
         ...(form.afterNoAnswer.trim() ? { whatHappensAfterNoAnswer: form.afterNoAnswer.trim() } : {}),
         ...(d.leadFlow?.firstTouchChannel ? { firstTouchChannel: d.leadFlow.firstTouchChannel } : {}),
       },
+      // Passed through unedited. Both were missing from what this screen sent,
+      // so every approved diagnosis lost the owner's targets and channels —
+      // and every dashboard came out with nothing to measure against.
+      operations: d.operations ?? {},
+      goals: d.goals ?? {},
       painPoints: d.painPoints ?? [],
       recommendation: {
         headline: form.headline.trim(),

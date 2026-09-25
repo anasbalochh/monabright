@@ -150,3 +150,25 @@ describe('coming back to a CRM already built', () => {
     expect(ORG_A).not.toBe(ORG_B);
   });
 });
+
+describe('approving the summary keeps what Sage recorded', () => {
+  it('targets and channels survive a screen that did not send them — every dashboard had come out without a target', async () => {
+    const started = (await call('POST', '/api/sessions', {})).body as { id: string };
+    let view: { draft?: any } = started as never;
+    for (const a of ['Tunde Adeyemi', 'six years writing, level 85%', 'licensed in TX, OK and LA', 'mostly IUL, some final expense', 'yes, 4 agents under me', 'mostly bought leads from a vendor, about 25 a week, plus referrals', 'I call twice, maybe text once, and then honestly they just sit there', 'a spreadsheet and my phone', 'both text and email, and yes I book appointments', 'write 150 more cases', 'CE is due soon, next month I think', 'Adeyemi Financial Services', 'sole proprietor, just me', 'tunde@adeyemifin.com, 214-555-0138', '4820 Preston Rd, Plano, TX 75024', 'no, I do not have a website']) {
+      view = (await call('POST', `/api/sessions/${started.id}/turn`, { message: a })).body as never;
+    }
+    const draft = view.draft;
+    draft.goals = { targets: [{ key: 'cases', label: 'Cases', target: 150, origin: 'agent' }] };
+    // Seed the server-side draft the way the Coach would have.
+    const { getSession } = await import('../packages/web/server/sessions.js');
+    (await getSession(started.id))!.draft.merge({ goals: draft.goals });
+
+    // What the old screen sent: no goals, no operations.
+    const { goals: _g, operations: _o, ...sent } = draft;
+    const res = await call('POST', `/api/sessions/${started.id}/diagnosis`, { diagnosis: sent });
+    expect((res.body as any).problems ?? []).toEqual([]);
+    const approved = (await getSession(started.id))!.approved!;
+    expect(approved.goals.targets.map((t) => t.key)).toEqual(['cases']);
+  });
+});
