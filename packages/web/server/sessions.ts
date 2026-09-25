@@ -80,7 +80,13 @@ export interface Session {
   /** Set once the owner has read the Diagnosis and approved it. */
   approved?: Diagnosis;
   plan?: { plan: BuildPlan; lines: string[] };
-  built?: { ok: boolean; effects: Effect[]; failedAt?: { actionId: string; error: string } };
+  built?: {
+    ok: boolean;
+    effects: Effect[];
+    failedAt?: { actionId: string; error: string };
+    /** What text messages are waiting on, when the registration could not go yet. */
+    onHold?: string | null;
+  };
   /** Ids of the agent_runs rows this conversation produced. Live mode only. */
   runIds: string[];
   /** The lead board, once a build has produced a pipeline to hang it on. */

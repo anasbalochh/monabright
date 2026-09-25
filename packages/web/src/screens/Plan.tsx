@@ -82,6 +82,20 @@ export function Plan({
           </div>
         )}
 
+        {built?.ok && built.onHold && (
+          <div className="callout">
+            <strong>Your CRM is built. Text messages are on hold.</strong>
+            Carriers have to approve your business before any text can be delivered, and the
+            registration cannot be sent yet. Until then your follow-up still runs by email, and
+            texts wait. What it needs:
+            <ul style={{ margin: '8px 0 0', paddingLeft: 18 }}>
+              {built.onHold.split('\n').filter(Boolean).map((line, i) => (
+                <li key={i}>{line}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         {built?.ok && (
           <div className="card">
             <h2>What exists now</h2>

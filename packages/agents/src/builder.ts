@@ -227,6 +227,10 @@ export function scenarioBrief(diagnosis: Diagnosis): string {
     'was requested — not a list of things to add:',
     fits || '  (none)',
     '',
+    carrierConnected()
+      ? ''
+      : 'No text-message carrier is connected yet: do NOT plan a2p.register. Text sequences\n' +
+        'may still be built; they are held until a carrier is connected.\n',
     'Considered and NOT buildable yet. Do not plan these, and do not substitute',
     'something else for them — they are listed so you know they were weighed:',
     deferred || '  (none)',
@@ -256,7 +260,21 @@ export interface PlanResult {
  * prompt is fixed too, but this part does not depend on the model reading it:
  * names are compared in code.
  */
-export function beyondRequest(plan: BuildPlan, requested: Diagnosis['requested']): string[] {
+/**
+ * Whether a text-message carrier is connected to this deployment.
+ *
+ * Without one, carrier registration is paperwork for a service nobody has
+ * signed up for, and it was being planned anyway — the owner asked why the
+ * build included something the product does not have.
+ */
+export const carrierConnected = (): boolean =>
+  Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN);
+
+export function beyondRequest(
+  plan: BuildPlan,
+  requested: Diagnosis['requested'],
+  carrier = carrierConnected(),
+): string[] {
   const norm = (s: string) => s.trim().toLowerCase();
   const inputs = <T>(id: string) =>
     plan.actions.filter((a) => a.actionId === id).map((a) => (a.input ?? {}) as T);
@@ -295,6 +313,13 @@ export function beyondRequest(plan: BuildPlan, requested: Diagnosis['requested']
   // one-to-three-week review for nothing.
   if (!requested.sequences.some((s) => s.channel === 'sms') && plan.actions.some((a) => a.actionId === 'a2p.register')) {
     problems.push('a2p.register is only for text messages, and no text follow-up was requested. Remove it.');
+  }
+
+  if (!carrier && plan.actions.some((a) => a.actionId === 'a2p.register')) {
+    problems.push(
+      'a2p.register: no text-message carrier is connected to this deployment, so there is nothing ' +
+        'to register with. Remove it.',
+    );
   }
 
   if (!requested.trackTeam && plan.actions.some((a) => a.actionId === 'team.enable')) {

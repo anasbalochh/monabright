@@ -1106,22 +1106,34 @@ export const a2pRegister = defineAction({
       sampleMessages,
     });
 
-    if (gaps.length) {
-      const owner = gaps.filter((g) => g.blocks === 'owner');
-      const build = gaps.filter((g) => g.blocks === 'build');
-      throw new Error(
-        'Carrier registration cannot be submitted yet.\n\n' +
-          (owner.length
-            ? 'What we need from you:\n' + owner.map((g) => `  - ${g.says}`).join('\n') + '\n\n'
-            : '') +
-          (build.length
-            ? 'What has to be built first:\n' + build.map((g) => `  - ${g.says}`).join('\n')
-            : ''),
-      );
+    /**
+     * One live attempt per org. A later build finds it and leaves it — or, if
+     * it was waiting on something, brings it up to date.
+     */
+    for (const status of ['draft', 'submitted', 'pending', 'approved']) {
+      if (await ctx.db.selectOne<{ id: string }>('a2p_registrations', { status })) return [];
     }
+    const waiting = await ctx.db.selectOne<{ id: string }>('a2p_registrations', { status: 'blocked' });
 
-    const row = await ctx.db.insert('a2p_registrations', {
-      status: 'draft',
+    /**
+     * Something is missing: record what, and let the rest of the build stand.
+     *
+     * This used to throw, and the executor rolled back everything with it — an
+     * owner with no website got no pipeline, no form and no follow-up. Seen in
+     * production. Texts cannot go out until a registration clears whatever
+     * happens (the send gate checks), so refusing the CRM protected nothing.
+     * A 'blocked' row is never submitted.
+     */
+    const blockedOn = gaps.length
+      ? [
+          ...gaps.filter((g) => g.blocks === 'owner').map((g) => g.says),
+          ...gaps.filter((g) => g.blocks === 'build').map((g) => g.says),
+        ].join('\n')
+      : null;
+
+    const fields = {
+      status: blockedOn ? 'blocked' : 'draft',
+      blocked_on: blockedOn,
       use_case: input.useCase,
       description: input.description,
       opt_in_description: input.optInDescription,
@@ -1132,18 +1144,18 @@ export const a2pRegister = defineAction({
       // only the exact submission can answer.
       payload: {
         brand: {
-          legalName: org!.legal_name,
-          entityType: org!.entity_type,
-          ein: org!.ein,
-          addressLine1: org!.address_line1,
-          addressLine2: org!.address_line2,
-          city: org!.city,
-          state: org!.state,
-          postalCode: org!.postal_code,
-          website: org!.website,
-          contactName: org!.contact_name,
-          email: org!.contact_email,
-          phone: org!.contact_phone,
+          legalName: org?.legal_name ?? null,
+          entityType: org?.entity_type ?? null,
+          ein: org?.ein ?? null,
+          addressLine1: org?.address_line1 ?? null,
+          addressLine2: org?.address_line2 ?? null,
+          city: org?.city ?? null,
+          state: org?.state ?? null,
+          postalCode: org?.postal_code ?? null,
+          website: org?.website ?? null,
+          contactName: org?.contact_name ?? null,
+          email: org?.contact_email ?? null,
+          phone: org?.contact_phone ?? null,
         },
         campaign: {
           useCase: input.useCase,
@@ -1154,8 +1166,15 @@ export const a2pRegister = defineAction({
           termsUrl,
         },
       },
-    });
+    };
 
+    if (waiting) {
+      // Updated in place, and not returned as an effect: this build did not
+      // create it, so a later failure must not delete it.
+      await ctx.db.update('a2p_registrations', waiting.id, fields);
+      return [];
+    }
+    const row = await ctx.db.insert('a2p_registrations', fields);
     return [{ entity: 'a2p_registrations', entityId: row.id }];
   },
 });

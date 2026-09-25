@@ -882,6 +882,19 @@ export async function judge(
            * model fixes it inside this same run, for the cost of one more turn
            * instead of a whole second judgement.
            */
+          // Two follow-ups under one name — seen: a text and an email both
+          // called "Bought lead follow-up". A trigger names its sequence, so
+          // one of them could never be started, and the owner cannot tell
+          // them apart on their own screen.
+          const names = parsed.data.requested.sequences.map((s) => s.name.trim().toLowerCase());
+          const dup = names.find((n, i) => names.indexOf(n) !== i);
+          if (dup) {
+            problems = [
+              `requested.sequences: two sequences are named "${dup}". Give each its own name, e.g. add "(text)" or "(email)".`,
+            ];
+            return { accepted: false, problems };
+          }
+
           const declined = new Set(parsed.data.declinedByOwner);
           const missed = unaddressedPains(parsed.data.painPoints, parsed.data.requested).filter(
             (m) => !declined.has(m.area as never),

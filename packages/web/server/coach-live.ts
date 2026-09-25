@@ -131,3 +131,17 @@ export async function liveApply(session: Session, plan: BuildPlan) {
   });
   return applyPlan(session.orgId, buildPlanId, plan);
 }
+
+/**
+ * What the owner's texts are waiting on, if anything.
+ *
+ * A registration that could not be submitted is saved as blocked rather than
+ * failing the build (see a2p.register), so the build screen has to say so —
+ * otherwise "Built." reads as "texts are going out", and they are not.
+ */
+export async function registrationHold(orgId: string): Promise<string | null> {
+  const row = await withOrg(orgId, (db) =>
+    db.selectOne<{ blocked_on: string | null }>('a2p_registrations', { status: 'blocked' }),
+  );
+  return row?.blocked_on ?? null;
+}

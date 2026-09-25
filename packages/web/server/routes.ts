@@ -16,7 +16,7 @@ import {
 } from './sessions.js';
 import { GREETING, scriptedTurn } from './coach-scripted.js';
 import { demoApply, planWithPreview } from './demo-build.js';
-import { liveApply, livePlan, liveReady, liveTurn, syncLiveOrg } from './coach-live.js';
+import { liveApply, livePlan, liveReady, liveTurn, registrationHold, syncLiveOrg } from './coach-live.js';
 import { readiness } from './ready.js';
 import { ModelUnavailable, SpendCapReached } from '@monabright/agents';
 import { placeCall, voiceCompletion, voiceReady, voiceWebhook } from './voice.js';
@@ -618,6 +618,9 @@ async function route(
         : await liveApply(session, session.plan.plan);
 
     session.built = result;
+    if (result.ok && session.mode === 'live') {
+      session.built = { ...result, onHold: await registrationHold(session.orgId) };
+    }
     if (result.ok) {
       session.stage = 'built';
       // The build made a pipeline; the board is that pipeline with something

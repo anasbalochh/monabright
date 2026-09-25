@@ -9,6 +9,8 @@ export interface Built {
   effects: { entity: string; entityId: string }[];
   created?: { table: string; count: number }[];
   failedAt?: { actionId: string; error: string };
+  /** What text messages are waiting on, when the registration could not go yet. */
+  onHold?: string | null;
 }
 
 export interface ConsentRecord {

@@ -387,7 +387,26 @@ describe('after the summary is written', () => {
       trackTeam: false,
       customFields: [],
     };
-    const problems = beyondRequest({ actions: [{ actionId: 'a2p.register', input: {} }] } as never, emailOnly);
+    const problems = beyondRequest({ actions: [{ actionId: 'a2p.register', input: {} }] } as never, emailOnly, true);
     expect(problems.join(' ')).toMatch(/only for text messages/);
+  });
+});
+
+describe('only what this deployment actually has', () => {
+  it('carrier registration is refused while no carrier is connected, even for a text follow-up', async () => {
+    // The owner: "why did you do a thing which we do not have".
+    const { beyondRequest } = await import('../packages/agents/src/builder.js');
+    const sms = {
+      pipelines: [],
+      sequences: [{ name: 'Follow-Up', channel: 'sms' as const, stepCount: 3 }],
+      forms: [],
+      dashboards: [],
+      modules: [],
+      trackTeam: false,
+      customFields: [],
+    };
+    const plan = { actions: [{ actionId: 'a2p.register', input: {} }] } as never;
+    expect(beyondRequest(plan, sms, false).join(' ')).toMatch(/no text-message carrier is connected/);
+    expect(beyondRequest(plan, sms, true)).toEqual([]);
   });
 });

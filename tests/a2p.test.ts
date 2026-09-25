@@ -133,11 +133,14 @@ describe('the build action', () => {
           }
           return steps;
         },
-        async insert() {
+        async insert(_t: string, row: Record<string, unknown>) {
+          inserted.push(row);
           return { id: 'reg1' };
         },
+        async update() {},
       },
     }) as never;
+  let inserted: Record<string, unknown>[] = [];
 
   const ORG = {
     legal_name: COMPLETE.legalName,
@@ -161,17 +164,23 @@ describe('the build action', () => {
     expect(fields.sort()).toEqual(['description', 'optInDescription', 'useCase']);
   });
 
-  it('refuses, and says what is missing, rather than submitting something doomed', async () => {
+  it('never submits something doomed: it waits, and says what for', async () => {
+    // It used to throw, and the whole build was rolled back with it — an owner
+    // with no website got no CRM at all. Seen in production.
     process.env.PUBLIC_BASE_URL = 'https://app.example.com';
-    await expect(action.apply(ctx({ ...ORG, website: null }), input)).rejects.toThrow(
-      /What we need from you[\s\S]*live website/i,
-    );
+    inserted = [];
+    await action.apply(ctx({ ...ORG, website: null }), input);
+    expect(inserted[0]!.status).toBe('blocked');
+    expect(String(inserted[0]!.blocked_on)).toMatch(/live website/i);
   });
 
   it('builds the submission when everything is there', async () => {
     process.env.PUBLIC_BASE_URL = 'https://app.example.com';
+    inserted = [];
     const effects = await action.apply(ctx(ORG), input);
     expect(effects).toEqual([{ entity: 'a2p_registrations', entityId: 'reg1' }]);
+    // Only a draft is ever submitted.
+    expect(inserted[0]!.status).toBe('draft');
   });
 
   it('refuses a policy URL a carrier could not open', async () => {
@@ -183,7 +192,10 @@ describe('the build action', () => {
      * reason nobody saw coming. A reviewer opens every link.
      */
     process.env.PUBLIC_BASE_URL = 'http://localhost:5173';
-    await expect(action.apply(ctx(ORG), input)).rejects.toThrow(/not somewhere a carrier can reach/i);
+    inserted = [];
+    await action.apply(ctx(ORG), input);
+    expect(inserted[0]!.status).toBe('blocked');
+    expect(String(inserted[0]!.blocked_on)).toMatch(/not somewhere a carrier can reach/i);
     process.env.PUBLIC_BASE_URL = 'https://app.example.com';
   });
 
