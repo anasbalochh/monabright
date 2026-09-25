@@ -530,9 +530,33 @@ async function startNewLead(db: OrgDb, firstStage: string, contactId: string): P
     db.selectMany<{ id: string; name: string }>('sequences', { active: true }),
     db.selectMany<{ sequence_id: string }>('triggers', {}),
   ]);
-  const unstarted = sequences.filter((s) => !triggers.some((t) => t.sequence_id === s.id));
+  let unstarted = sequences.filter((s) => !triggers.some((t) => t.sequence_id === s.id));
+
+  /**
+   * Only the newest build's follow-ups.
+   *
+   * An owner who builds twice has two sets of untriggered sequences, and a
+   * new lead was put into all four — seen in the Chrome run. The latest
+   * applied build is the system they are running now; an older build's
+   * sequences stay where they are, with whoever is already in them.
+   */
+  const current = await newestBuildSequences(db);
+  if (current) unstarted = unstarted.filter((s) => current.has(s.id));
+
   for (const s of unstarted) await startSequence(db, s.id, contactId);
   return unstarted.map((s) => s.name);
+}
+
+/** Sequence ids the most recently applied build created, or null if unknown. */
+async function newestBuildSequences(db: OrgDb): Promise<Set<string> | null> {
+  const plans = await db.selectMany<{ id: string; created_at: string }>('build_plans', { status: 'applied' });
+  const newest = [...plans].sort((x, y) => String(y.created_at).localeCompare(String(x.created_at)))[0];
+  if (!newest) return null;
+  const effects = await db.selectMany<{ entity_id: string }>('build_effects', {
+    build_plan_id: newest.id,
+    entity: 'sequences',
+  });
+  return effects.length ? new Set(effects.map((e) => e.entity_id)) : null;
 }
 
 /**
