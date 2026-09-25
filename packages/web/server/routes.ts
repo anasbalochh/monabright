@@ -624,14 +624,27 @@ async function route(
 
     session.built = result;
     if (result.ok && session.mode === 'live') {
-      session.built = { ...result, onHold: await registrationHold(session.orgId) };
+      // What was made, counted from the effects — the demo's in-memory
+      // database reports this itself; the live executor did not, and the
+      // "What exists now" card showed empty after a real build.
+      const counts = new Map<string, number>();
+      for (const e of result.effects) counts.set(e.entity, (counts.get(e.entity) ?? 0) + 1);
+      session.built = {
+        ...result,
+        created: [...counts].map(([table, count]) => ({ table, count })),
+        onHold: await registrationHold(session.orgId),
+      } as typeof session.built;
     }
     if (result.ok) {
       session.stage = 'built';
       // The build made a pipeline; the board is that pipeline with something
       // in it. Without this the owner's last screen is a count of rows, which
       // is a receipt rather than a CRM.
-      session.board = boardFrom(session);
+      // Live mode reads the board the build actually wrote. boardFrom() seeds
+      // two sample leads for the demo, and they appeared on a real owner's
+      // new CRM as if they were people — found in the Chrome run.
+      session.board =
+        session.mode === 'live' ? ((await boardFor(session.orgId)) ?? boardFrom(session)) : boardFrom(session);
       // And it made a form. Publishing it here is what turns "a form was
       // created" into a URL a real lead can actually arrive through.
       publishForm(session);
