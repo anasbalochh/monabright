@@ -56,6 +56,7 @@ export function Talk({
   session,
   busy,
   voice,
+  error,
   onSend,
   onReview,
   onVoiceChange,
@@ -64,7 +65,10 @@ export function Talk({
   session: SessionView;
   busy: boolean;
   voice: VoiceMode;
-  onSend(message: string): void;
+  /** Why the last thing sent did not get an answer. Shown where they are looking. */
+  error?: string | null;
+  /** Resolves true when the turn landed, so the box is only cleared then. */
+  onSend(message: string): Promise<boolean> | void;
   onReview(): void;
   onVoiceChange(mode: VoiceMode): void;
   /** Pull the server's transcript and Diagnosis after a spoken turn lands. */
@@ -123,12 +127,20 @@ export function Talk({
     });
   }, [session.history.length, busy, voice]);
 
-  function send() {
+  /**
+   * Clears the box only once the message has actually landed.
+   *
+   * It used to clear first. So when a turn failed — a routing fault, a
+   * spending limit, the model busy — what they had typed was gone, no reply
+   * came, and the only sign anything had happened was that their words had
+   * disappeared. From the owner's side that is Sage not listening.
+   */
+  async function send() {
     const message = text.trim();
     if (!message || busy) return;
-    setText('');
     setMissed(false);
-    onSend(message);
+    const landed = await onSend(message);
+    if (landed !== false) setText('');
   }
 
   function listenAgain() {
@@ -243,6 +255,17 @@ export function Talk({
         )}
 
         {call.error && <p className="err">{call.error}</p>}
+
+        {/*
+          Right above the box they typed into, because that is where they are
+          looking. It used to go in the header, which on this screen is the
+          one place nobody is looking while they wait for a reply.
+        */}
+        {error && (
+          <p className="err" role="alert">
+            {error} {text.trim() ? 'What you wrote is still in the box.' : ''}
+          </p>
+        )}
 
         <div className="composer">
           <textarea

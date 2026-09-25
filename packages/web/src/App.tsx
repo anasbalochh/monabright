@@ -67,8 +67,12 @@ export function App() {
       setScreen('talk');
     });
 
-  const send = (message: string) =>
-    guard(async () => setSession(await api.turn(session!.id, message)));
+  /** True when the turn landed. The Talk screen keeps the text until it has. */
+  const send = async (message: string): Promise<boolean> =>
+    (await guard(async () => {
+      setSession(await api.turn(session!.id, message));
+      return true;
+    })) === true;
 
   /**
    * Pick up a turn the server ran without us.
@@ -171,6 +175,7 @@ export function App() {
           session={session}
           busy={busy}
           voice={voice}
+          error={error}
           onSend={send}
           onReview={() => setScreen('results')}
           onVoiceChange={setVoice}

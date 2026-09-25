@@ -6,7 +6,7 @@
  * caller holding that client holds every tenant's data. It is exported inside
  * the package for the session store and stops there.
  */
-export { userClient, withOrg, allOrgIds, OrgDb } from './client.js';
+export { userClient, withOrg, allOrgIds, lastModelRun, OrgDb } from './client.js';
 export {
   readSession,
   writeSession,

@@ -165,6 +165,25 @@ const MUTATIONS = [
     to: '      const truncated = false;',
   },
 
+  {
+    name: 'a spending limit reaches the owner as a raw provider error',
+    file: 'packages/agents/src/run.ts',
+    from: '    throw classifyModelError(err) ?? err;',
+    to: '    throw err;',
+  },
+  {
+    name: 'the Coach is not told what it has already asked',
+    file: 'packages/agents/src/interview.ts',
+    from: '    else if (asked >= ASK_LIMIT) state.exhausted.push({ id: topic.id, label: topic.label, asked });',
+    to: '    else if (false) state.exhausted.push({ id: topic.id, label: topic.label, asked });',
+  },
+  {
+    name: 'a question already asked is let through again',
+    file: 'packages/agents/src/interview.ts',
+    from: '    if (shared / asked.size >= 0.67) return true;',
+    to: '    if (false) return true;',
+  },
+
   // ---------------------------------------------------------- conversations
   {
     name: 'a conversation is not written back, so every turn after the first is lost',

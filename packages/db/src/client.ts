@@ -98,6 +98,29 @@ export async function allOrgIds(): Promise<string[]> {
   return (data ?? []).map((row) => String((row as { id: string }).id));
 }
 
+/**
+ * How the most recent model call went, anywhere in the deployment.
+ *
+ * Status, error text and time — nothing else, and nothing that belongs to a
+ * tenant. It exists because the free way to ask whether the model is up
+ * (listing models) is not subject to the workspace's spending limit, so it
+ * said "reachable" while every real call was being refused. The last real
+ * call is the honest answer, and every one of them is already recorded here.
+ */
+export async function lastModelRun(): Promise<{ status: string; error: string | null; at: string } | null> {
+  const { data, error } = await serviceClient()
+    .from('agent_runs')
+    .select('status, error, created_at')
+    .neq('status', 'running')
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  if (error) throw new Error(`reading the last model run: ${error.message}`);
+  if (!data) return null;
+  const row = data as { status: string; error: string | null; created_at: string };
+  return { status: row.status, error: row.error, at: row.created_at };
+}
+
 /** Org-scoped handle. The only database surface worker code is given. */
 export class OrgDb {
   constructor(private readonly sb: SupabaseClient, readonly orgId: string) {}

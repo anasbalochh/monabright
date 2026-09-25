@@ -1,4 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
+import { classifyModelError } from './errors.js';
 import type { OrgDb } from '@monabright/db';
 import { costUsd, modelFor, type Task } from './models.js';
 
@@ -398,7 +399,9 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
     };
   } catch (err) {
     await finish(opts.db, runId, messages, usage, costUsd(model, usage), started, 'error', err);
-    throw err;
+    // The raw error is on the run row above. What goes up is the version a
+    // person can act on, when there is one — see errors.ts.
+    throw classifyModelError(err) ?? err;
   }
 }
 

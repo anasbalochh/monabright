@@ -18,6 +18,7 @@ import { GREETING, scriptedTurn } from './coach-scripted.js';
 import { demoApply, planWithPreview } from './demo-build.js';
 import { liveApply, livePlan, liveReady, liveTurn, syncLiveOrg } from './coach-live.js';
 import { readiness } from './ready.js';
+import { ModelUnavailable } from '@monabright/agents';
 import { placeCall, voiceCompletion, voiceReady, voiceWebhook } from './voice.js';
 import { endWebCall, grantWebCall, voiceWebReady, webCompletion, webWebhook } from './voice-web.js';
 import { publishForm, renderForm, renderPublicForm, sessionForFormKey, submitLead } from './capture.js';
@@ -88,7 +89,26 @@ export async function handle(
   body: any,
   headers: Record<string, unknown> = {},
 ): Promise<Reply | null> {
-  const reply = await route(method, path, body, headers);
+  let reply: Reply | null;
+  try {
+    reply = await route(method, path, body, headers);
+  } catch (err) {
+    /**
+     * The model could not answer — for a reason that is not a bug.
+     *
+     * Turned into a sentence here, once, rather than in each route that
+     * talks to a model. What used to reach the screen was the provider's
+     * error serialised inside our error inside an HTTP 500, which told the
+     * owner our server had broken when what had happened was a spending
+     * limit. Anything not recognised as one of these is still thrown.
+     */
+    if (err instanceof ModelUnavailable) {
+      console.error(`${method} ${path}: model unavailable (${err.reason}) — ${err.detail}`);
+      reply = { status: err.status, body: { error: err.userMessage, reason: err.reason } };
+    } else {
+      throw err;
+    }
+  }
 
   const named = /^\/api\/sessions\/([0-9a-f-]{36})/.exec(path);
   if (named) await persist(named[1]!);
@@ -391,9 +411,22 @@ async function route(
     if (mode === 'demo') {
       session.history.push({ role: 'assistant', content: GREETING, at: Date.now() });
     } else {
-      const { reply, runId } = await liveTurn(session, session.draft);
-      session.history.push({ role: 'assistant', content: reply, at: Date.now() });
-      session.runIds.push(runId);
+      try {
+        const { reply, runId } = await liveTurn(session, session.draft);
+        session.history.push({ role: 'assistant', content: reply, at: Date.now() });
+        session.runIds.push(runId);
+      } catch (err) {
+        /**
+         * Take their message back off the transcript.
+         *
+         * It was added before the model was asked, so a failure left it
+         * there with no reply after it — and when they sent it again, as the
+         * error tells them to, the Coach saw it twice. The screen keeps what
+         * they typed; the conversation should not.
+         */
+        session.history.pop();
+        throw err;
+      }
     }
     return ok(view(session));
   }

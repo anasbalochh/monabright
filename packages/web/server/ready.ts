@@ -1,5 +1,5 @@
-import { allOrgIds } from '@monabright/db';
-import { pingModel } from '@monabright/agents';
+import { allOrgIds, lastModelRun } from '@monabright/db';
+import { classifyModelError, pingModel } from '@monabright/agents';
 import { liveReady } from './coach-live.js';
 
 /**
@@ -42,6 +42,21 @@ export async function readiness(): Promise<Readiness> {
   const model = env.ok
     ? await tried(async () => {
         const name = await pingModel();
+
+        /**
+         * Reachable is not the same as answering.
+         *
+         * Listing models is free, and a free call is not held to the
+         * workspace's spending limit — so this said "reachable" while every
+         * real conversation was being refused with "you have reached your
+         * specified workspace API usage limits". The last real call is the
+         * honest answer, and it is already on record.
+         */
+        const last = await lastModelRun();
+        if (last?.status === 'error' && last.error) {
+          const known = classifyModelError(new Error(last.error));
+          if (known) throw new Error(`${known.userMessage} (last real call ${last.at})`);
+        }
         return `reachable, answering as ${name}`;
       })
     : { ok: false, detail: 'not attempted — ANTHROPIC_API_KEY is missing' };
