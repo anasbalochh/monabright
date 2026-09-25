@@ -190,7 +190,7 @@ export function App() {
           <span className="dot" />
           Monabright
         </span>
-        {screen !== 'landing' && (
+        {screen !== 'landing' && screen !== 'auth' && (
           <div className="steps">
             {STEPS.map((s, i) => (
               <span key={s.key} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
