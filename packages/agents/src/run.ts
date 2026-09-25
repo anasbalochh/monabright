@@ -1,7 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { classifyModelError } from './errors.js';
 import type { OrgDb } from '@monabright/db';
-import { costUsd, modelFor, type Task } from './models.js';
+import { costUsd, modelFor, supportsEffort, type Task } from './models.js';
 
 /**
  * The agent run loop.
@@ -53,6 +53,21 @@ function anthropic(): Anthropic {
 export async function pingModel(): Promise<string> {
   const list = await anthropic().models.list({ limit: 1 });
   return list.data[0]?.id ?? 'no models listed';
+}
+
+/**
+ * A spending cap, read so that a mistake cannot switch it off.
+ *
+ * Number('a10') is NaN, and NaN > 0 is false — so a cap mistyped in a hosting
+ * dashboard used to mean no cap at all. That nearly happened: a Vercel edit
+ * box took a stray keystroke and held 'a10' until it was checked. Anything
+ * that is not a real non-negative number now falls back to the safe default.
+ * 0 set on purpose still means unlimited.
+ */
+function capFrom(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
 }
 
 function requireEnv(name: string): string {
@@ -218,7 +233,7 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
    * is the one setting that should fail closed. 0 set on purpose still means
    * unlimited; unset now means the owner's own figure.
    */
-  const deploymentCap = Number(process.env.DAILY_USD_CAP ?? '10');
+  const deploymentCap = capFrom(process.env.DAILY_USD_CAP, 10);
   if (deploymentCap > 0) {
     const spent = Number(
       await opts.db.rpcAcrossOrgs<number>('spend_since_all', { p_since: midnightUtc() }),
@@ -232,7 +247,7 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
     headroomUsd = Math.min(headroomUsd, deploymentCap - spent);
   }
 
-  const orgCap = Number(process.env.ORG_DAILY_USD_CAP ?? '10');
+  const orgCap = capFrom(process.env.ORG_DAILY_USD_CAP, 10);
   if (orgCap > 0) {
     const spent = Number(
       await opts.db.rpcForOrg<number>('agent_spend_since', { p_since: midnightUtc() }),
@@ -257,7 +272,7 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
    * first surprise bill happens, and $1 is several times what any honest run
    * here costs: a whole Coach interview is about $0.29 across sixteen calls.
    */
-  const runCap = Number(process.env.RUN_USD_CAP ?? '1');
+  const runCap = capFrom(process.env.RUN_USD_CAP, 1);
   if (runCap > 0) headroomUsd = Math.min(headroomUsd, runCap);
 
   const { id: runId } = await opts.db.insert('agent_runs', {
@@ -274,7 +289,9 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
       const res = await call({
         model,
         max_tokens: opts.maxTokens ?? 4096,
-        ...(opts.effort
+        // Only where the model accepts it — see supportsEffort(). A Haiku run
+        // simply does not think, which is the point of putting work there.
+        ...(opts.effort && supportsEffort(model)
           ? ({ thinking: { type: 'adaptive' }, output_config: { effort: opts.effort } } as object)
           : {}),
 

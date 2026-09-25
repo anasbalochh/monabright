@@ -175,3 +175,15 @@ describe('an ordinary run is untouched', () => {
     expect(result.costUsd).toBeLessThan(0.02);
   });
 });
+
+describe('a mistyped cap does not switch the cap off', () => {
+  it('falls back to the default rather than to unlimited', async () => {
+    // What a Vercel edit box actually held for a moment: 'a10'. Number('a10')
+    // is NaN, NaN > 0 is false, and that used to mean no ceiling at all.
+    process.env.RUN_USD_CAP = 'a10';
+    const result = await run(stubDb(0, 0));
+    // The $1 default applies: two calls at $0.75, not twelve.
+    expect(stub.calls).toBe(2);
+    expect(result.costUsd).toBeLessThan(2);
+  });
+});

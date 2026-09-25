@@ -47,12 +47,23 @@ const ROUTES: Record<Task, string> = {
   // Asking the next question. High volume, latency-critical, low cost of a
   // mediocre turn — the owner simply answers the next one.
   'coach.converse': MODELS.haiku,
-  // Deciding what to build. One call per conversation, and being wrong here
-  // means building the wrong CRM.
-  'coach.diagnose': MODELS.opus,
-  // Choosing actions from a fixed catalog against a schema. Well specified,
-  // and the executor validates the result before anything is built.
-  'builder.plan': MODELS.sonnet,
+  // Deciding what to build. One call per conversation.
+  //
+  // Was Opus. Moved to Sonnet at low effort on the owner's instruction to cut
+  // cost and time, and it is a defensible place to economise: the diagnosis is
+  // shown to the owner and nothing is built until they have read and approved
+  // it, so a weaker call is caught by a person rather than shipped.
+  'coach.diagnose': MODELS.sonnet,
+  // Choosing actions from a fixed catalog against a schema.
+  //
+  // Was Sonnet, and measured there at 14,775 output tokens, $0.21 and 128
+  // seconds for one plan — most of it thinking — against a hosting limit of
+  // 60. Haiku does not think unless asked and writes several times faster,
+  // for a fifth of the price. The safety net is the one that was always there:
+  // submit_plan validates every plan against the catalog and hands problems
+  // back for correction, and the executor validates again before anything is
+  // built. A wrong plan is refused, not built.
+  'builder.plan': MODELS.haiku,
   // A wrong repair reaches every client's dashboard silently. Stays on Opus.
   'extract.repair': MODELS.opus,
   'extract.read': MODELS.sonnet,
@@ -114,4 +125,17 @@ export function costUsd(
       (usage.cacheWrite ?? 0) * p.input * 1.25) /
     1_000_000
   );
+}
+
+/**
+ * Whether a model takes adaptive thinking and an effort level.
+ *
+ * Haiku 4.5 does not: `output_config.effort` is an error there, and its
+ * thinking is the older budgeted kind. Sending the newer shape to it is a 400
+ * on every call — which is exactly what moving the Builder onto Haiku would
+ * have done, since the Builder asks for low effort. So the request is shaped
+ * by what the model accepts, here, where the model ids live.
+ */
+export function supportsEffort(model: string): boolean {
+  return !/haiku/i.test(model);
 }

@@ -809,6 +809,18 @@ export async function judge(
     agent: 'coach.judge',
     system: JUDGEMENT_SYSTEM,
     maxTurns: 3,
+    /**
+     * Low effort, and stated rather than left to the default.
+     *
+     * Sonnet thinks adaptively when nothing is said, at high effort — which is
+     * the slow, expensive setting for a call whose inputs are already a
+     * structured draft and whose output the owner reads and approves before
+     * anything is built. Room for the answer is stated for the same reason
+     * the Builder's is: thinking is output, and a call that spends its whole
+     * allowance thinking returns nothing.
+     */
+    effort: 'low',
+    maxTokens: 8_000,
     messages: [
       {
         role: 'user',
