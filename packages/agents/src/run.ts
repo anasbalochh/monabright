@@ -80,6 +80,19 @@ export interface RunOptions {
   maxTurns?: number;
   maxTokens?: number;
   /**
+   * How hard the model should think before answering.
+   *
+   * Not a tuning knob — it is the difference between an answer and nothing.
+   * Thinking is output tokens, and with no ceiling the model can spend the
+   * ENTIRE budget reasoning and stop before it emits the tool call it was
+   * reasoning about. That is what happened to the Builder: 16,000 output
+   * tokens, one thinking block, no plan, $0.16, twice.
+   *
+   * These models think adaptively, so the lever is effort rather than a token
+   * budget — the API says so itself if you try to set one.
+   */
+  effort?: 'low' | 'medium' | 'high';
+  /**
    * The model call itself, so the loop around it can be tested.
    *
    * The same seam sendSms and both sweeps have. It exists because the things
@@ -252,6 +265,9 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
       const res = await call({
         model,
         max_tokens: opts.maxTokens ?? 4096,
+        ...(opts.effort
+          ? ({ thinking: { type: 'adaptive' }, output_config: { effort: opts.effort } } as object)
+          : {}),
 
         // cache_control on the system block is what keeps the life insurance
         // knowledge layer from being re-billed on every turn. It only works

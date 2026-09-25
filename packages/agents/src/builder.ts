@@ -217,7 +217,17 @@ export async function planBuild(db: OrgDb, diagnosis: Diagnosis): Promise<PlanRe
      * Output is billed per token used, not per token allowed, so a larger
      * ceiling costs nothing until it is needed; the spend caps still bind.
      */
-    maxTokens: 16_000,
+    maxTokens: 12_000,
+    /**
+     * Low effort, because unbounded thinking ate the whole plan.
+     *
+     * Twice in production and once more when measured: the model spent every
+     * output token it was given on one thinking block and never emitted
+     * submit_plan. The plan is a structured choice from a fixed catalog, not
+     * an open question — the reasoning that matters was already done by the
+     * Coach and by the scenario match that picked the patterns.
+     */
+    effort: 'low',
     messages: [
       {
         role: 'user',
