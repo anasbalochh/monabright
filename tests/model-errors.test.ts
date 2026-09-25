@@ -76,7 +76,12 @@ describe('a run that hits one of them', () => {
         const row = runs.find((r) => r.id === id);
         if (row) Object.assign(row, patch);
       },
-      async rpcForOrg() {
+      async rpcAcrossOrgs() {
+      // The deployment-wide cap now applies unless configured otherwise, so
+      // every run asks what has been spent today. Nothing, here.
+      return 0;
+    },
+    async rpcForOrg() {
         return 0;
       },
     } as unknown as OrgDb;
@@ -115,5 +120,36 @@ describe('a run that hits one of them', () => {
     const { db } = stubDb();
     const original = new Error('something genuinely broken');
     await expect(runAgent({ ...fail(original), db })).rejects.toBe(original);
+  });
+});
+
+describe('what the screen gets', () => {
+  it('our own daily ceiling comes back as a sentence, not as an instruction to the operator', async () => {
+    const { failureReply } = await import('../packages/web/server/routes.js');
+    const { SpendCapReached } = await import('../packages/agents/src/run.js');
+
+    const reply = failureReply(
+      new SpendCapReached('Daily spend cap reached: $10.00 of $10.00. Raise DAILY_USD_CAP or wait.'),
+    );
+    expect(reply?.status).toBe(503);
+    const body = reply?.body as { error: string; reason: string };
+    expect(body.reason).toBe('daily_cap');
+    expect(body.error).toMatch(/back at midnight/i);
+    // The variable name is for whoever runs the deployment, never the client.
+    expect(body.error).not.toMatch(/DAILY_USD_CAP|\$10/);
+  });
+
+  it('a provider refusal comes back with its own sentence', async () => {
+    const { failureReply } = await import('../packages/web/server/routes.js');
+    const reply = failureReply(
+      classifyModelError(apiError(400, 'You have reached your specified workspace API usage limits.'))!,
+    );
+    expect(reply?.status).toBe(503);
+    expect((reply?.body as { reason: string }).reason).toBe('usage_limit');
+  });
+
+  it('and anything else is not dressed up', async () => {
+    const { failureReply } = await import('../packages/web/server/routes.js');
+    expect(failureReply(new TypeError('x is undefined'))).toBeNull();
   });
 });

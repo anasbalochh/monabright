@@ -35,6 +35,11 @@ function stubDb() {
       const row = runs.find((r) => r.id === id);
       if (row) Object.assign(row, patch);
     },
+    async rpcAcrossOrgs() {
+      // The deployment-wide cap now applies unless configured otherwise, so
+      // every run asks what has been spent today. Nothing, here.
+      return 0;
+    },
     async rpcForOrg() {
       // Nothing spent today, so the cap never interferes with these cases.
       return 0;

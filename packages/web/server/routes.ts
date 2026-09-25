@@ -18,7 +18,7 @@ import { GREETING, scriptedTurn } from './coach-scripted.js';
 import { demoApply, planWithPreview } from './demo-build.js';
 import { liveApply, livePlan, liveReady, liveTurn, syncLiveOrg } from './coach-live.js';
 import { readiness } from './ready.js';
-import { ModelUnavailable } from '@monabright/agents';
+import { ModelUnavailable, SpendCapReached } from '@monabright/agents';
 import { placeCall, voiceCompletion, voiceReady, voiceWebhook } from './voice.js';
 import { endWebCall, grantWebCall, voiceWebReady, webCompletion, webWebhook } from './voice-web.js';
 import { publishForm, renderForm, renderPublicForm, sessionForFormKey, submitLead } from './capture.js';
@@ -67,6 +67,41 @@ export interface Reply {
   headers?: Record<string, string>;
 }
 
+/**
+ * The failures that are not bugs, as something a person can read.
+ *
+ * Two kinds reach here, and both used to arrive on the screen as whatever the
+ * code that raised them happened to say:
+ *
+ *   ModelUnavailable — the provider refused: out of allowance, a bad key, busy.
+ *   It carries its own sentence (see packages/agents/src/errors.ts).
+ *
+ *   SpendCapReached — our own daily ceiling. Its message says "Raise
+ *   DAILY_USD_CAP", which is right for the log and wrong for a client: that
+ *   is an instruction to whoever runs the deployment. The person talking to
+ *   Sage gets the part that is theirs — it is paused, and when it comes back.
+ *
+ * Anything else returns null and is rethrown as itself, because softening an
+ * unrecognised error into "try again later" is how a real defect goes
+ * unreported for a week.
+ */
+export function failureReply(err: unknown): Reply | null {
+  if (err instanceof ModelUnavailable) {
+    return { status: err.status, body: { error: err.userMessage, reason: err.reason } };
+  }
+  if (err instanceof SpendCapReached) {
+    return {
+      status: 503,
+      body: {
+        error: "Sage has reached today's usage limit and will be back at midnight UTC.",
+        reason: 'daily_cap',
+      },
+    };
+  }
+  return null;
+}
+
+
 const ok = (body: unknown): Reply => ({ status: 200, body });
 const bad = (message: string, status = 400): Reply => ({ status, body: { error: message } });
 
@@ -93,21 +128,10 @@ export async function handle(
   try {
     reply = await route(method, path, body, headers);
   } catch (err) {
-    /**
-     * The model could not answer — for a reason that is not a bug.
-     *
-     * Turned into a sentence here, once, rather than in each route that
-     * talks to a model. What used to reach the screen was the provider's
-     * error serialised inside our error inside an HTTP 500, which told the
-     * owner our server had broken when what had happened was a spending
-     * limit. Anything not recognised as one of these is still thrown.
-     */
-    if (err instanceof ModelUnavailable) {
-      console.error(`${method} ${path}: model unavailable (${err.reason}) — ${err.detail}`);
-      reply = { status: err.status, body: { error: err.userMessage, reason: err.reason } };
-    } else {
-      throw err;
-    }
+    const known = failureReply(err);
+    if (!known) throw err;
+    console.error(`${method} ${path}: ${(known.body as { reason: string }).reason} — ${err instanceof Error ? err.message : String(err)}`);
+    reply = known;
   }
 
   const named = /^\/api\/sessions\/([0-9a-f-]{36})/.exec(path);

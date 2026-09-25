@@ -210,7 +210,15 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
    */
   let headroomUsd = Infinity;
 
-  const deploymentCap = Number(process.env.DAILY_USD_CAP ?? '0');
+  /**
+   * Ten dollars a day unless somebody says otherwise.
+   *
+   * The default used to be 0, which this code reads as no cap at all — so a
+   * deployment that forgot to set the variable had no ceiling on spend, which
+   * is the one setting that should fail closed. 0 set on purpose still means
+   * unlimited; unset now means the owner's own figure.
+   */
+  const deploymentCap = Number(process.env.DAILY_USD_CAP ?? '10');
   if (deploymentCap > 0) {
     const spent = Number(
       await opts.db.rpcAcrossOrgs<number>('spend_since_all', { p_since: midnightUtc() }),
@@ -224,7 +232,7 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
     headroomUsd = Math.min(headroomUsd, deploymentCap - spent);
   }
 
-  const orgCap = Number(process.env.ORG_DAILY_USD_CAP ?? '0');
+  const orgCap = Number(process.env.ORG_DAILY_USD_CAP ?? '10');
   if (orgCap > 0) {
     const spent = Number(
       await opts.db.rpcForOrg<number>('agent_spend_since', { p_since: midnightUtc() }),
