@@ -25,6 +25,7 @@ import type { Board, ConsentRecord, Lead } from './sessions.js';
 interface PipelineRow {
   id: string;
   name: string;
+  created_at?: string;
 }
 interface StageRow {
   id: string;
@@ -59,8 +60,15 @@ interface ConsentRow {
 
 /** The pipeline a lead belongs on: the first one the build created. */
 async function firstPipeline(db: OrgDb): Promise<{ pipeline: PipelineRow; stages: StageRow[] } | null> {
+  /**
+   * The newest pipeline, not whichever the database returns first.
+   *
+   * An owner who builds a second time gets a new pipeline, and the board
+   * showed the old one — seen in the Chrome run: a fresh build's
+   * "new → contacted → follow-up" board appeared as last week's stages.
+   */
   const pipelines = await db.selectMany<PipelineRow>('pipelines', {});
-  const pipeline = pipelines[0];
+  const pipeline = [...pipelines].sort((x, y) => String(y.created_at ?? '').localeCompare(String(x.created_at ?? '')))[0];
   if (!pipeline) return null;
 
   const stages = (await db.selectMany<StageRow>('stages', { pipeline_id: pipeline.id })).sort(
