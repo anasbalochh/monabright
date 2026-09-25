@@ -268,24 +268,18 @@ export async function submitLead(
   const contact = value('phone') || value('email') || value('mobile');
   const at = Date.now();
 
-  const consents: ConsentRecord[] = [
-    {
-      channel: 'sms',
-      kind: 'marketing',
-      granted: value('consent_marketing') === 'yes',
+  // Both channels the box names ("Text or email me…"), for each kind — see
+  // the same fix in public-form.ts.
+  const consents: ConsentRecord[] = (['marketing', 'transactional'] as const).flatMap((kind) =>
+    (['sms', 'email'] as const).map((channel) => ({
+      channel,
+      kind,
+      granted: value(`consent_${kind}`) === 'yes',
       source: `form:${form.key}`,
       textShown: form.consentText,
       at,
-    },
-    {
-      channel: 'sms',
-      kind: 'transactional',
-      granted: value('consent_transactional') === 'yes',
-      source: `form:${form.key}`,
-      textShown: form.consentText,
-      at,
-    },
-  ];
+    })),
+  );
 
   const lead: Lead = {
     id: randomUUID(),

@@ -94,6 +94,27 @@ export function App() {
       .catch(() => writeResume(null));
   }, []);
 
+  /**
+   * The board, fresh from the database each time it is opened.
+   *
+   * It was the snapshot taken at build time, so a lead who came in through
+   * the public form did not appear until a reload. Found by submitting the
+   * form of a newly built CRM.
+   */
+  useEffect(() => {
+    if (screen !== 'leads' || !session || session.mode !== 'live') return;
+    let live = true;
+    api
+      .leads(session.id)
+      .then((board) => {
+        if (live) setSession((s) => (s ? { ...s, board } : s));
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [screen, session?.id]);
+
   // Remember where they are, so a reload can come back to it.
   useEffect(() => {
     if (session && screen !== 'landing' && screen !== 'auth') writeResume({ id: session.id, screen });

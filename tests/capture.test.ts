@@ -122,9 +122,12 @@ describe('a lead is captured whether or not they consent', () => {
     await post(ctx.formUrl, { first_name: 'Dana', phone: '214-555-0101' });
     const board = (await call('GET', `/api/sessions/${ctx.id}/leads`)).body as any;
     const dana = board.leads.find((l: any) => l.name === 'Dana');
-    // Two boxes shown, two answers recorded — "we asked and they said no".
-    expect(dana.consents).toHaveLength(2);
-    expect(dana.consents.map((c: any) => c.kind).sort()).toEqual(['marketing', 'transactional']);
+    // Two boxes shown, each answer recorded for both channels the box names
+    // ("Text or email me") — "we asked and they said no".
+    expect(dana.consents).toHaveLength(4);
+    expect([...new Set(dana.consents.map((c: any) => c.kind))].sort()).toEqual(['marketing', 'transactional']);
+    expect([...new Set(dana.consents.map((c: any) => c.channel))].sort()).toEqual(['email', 'sms']);
+    expect(dana.consents.every((c: any) => c.granted === false)).toBe(true);
   });
 
   it('records what was on screen, not just a boolean', async () => {

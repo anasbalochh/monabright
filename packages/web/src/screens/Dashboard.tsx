@@ -30,6 +30,29 @@ export function Dashboard({
   const [values, setValues] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  /** The target being set or changed, or null when the form is closed. */
+  const [editing, setEditing] = useState<{ key?: string; label: string; target: string; deadline: string } | null>(null);
+
+  async function saveTarget() {
+    if (!editing || busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      onChange(
+        await api.setTarget(sessionId, {
+          ...(editing.key ? { key: editing.key } : {}),
+          label: editing.label,
+          target: editing.target,
+          ...(editing.deadline ? { deadline: editing.deadline } : {}),
+        }),
+      );
+      setEditing(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'That target did not save.');
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function record() {
     if (busy) return;
@@ -88,7 +111,61 @@ export function Dashboard({
       ))}
 
       {view.targets.length === 0 && (
-        <p className="emptycol">No targets were set, so there is nothing to measure against.</p>
+        <p className="emptycol">No target yet, so there is nothing to measure against. Set one below.</p>
+      )}
+
+      <h3>Targets</h3>
+      {view.targets.map((t) => (
+        <div className="aptactions" key={t.key}>
+          <span>
+            <strong>{t.label}</strong>: {t.target.toLocaleString()}
+            {t.deadline ? ` by ${t.deadline}` : ''}
+          </span>
+          <button
+            className="advance"
+            onClick={() => setEditing({ key: t.key, label: t.label, target: String(t.target), deadline: t.deadline ?? '' })}
+          >
+            Change
+          </button>
+        </div>
+      ))}
+      {editing ? (
+        <div className="addlead">
+          <label>
+            <span>What you are aiming at</span>
+            <input
+              value={editing.label}
+              placeholder="Team premium"
+              onChange={(e) => setEditing({ ...editing, label: e.target.value })}
+              disabled={Boolean(editing.key)}
+            />
+          </label>
+          <label>
+            <span>Target</span>
+            <input
+              value={editing.target}
+              placeholder="250000"
+              inputMode="decimal"
+              onChange={(e) => setEditing({ ...editing, target: e.target.value })}
+            />
+          </label>
+          <label>
+            <span>By (optional)</span>
+            <input type="date" value={editing.deadline} onChange={(e) => setEditing({ ...editing, deadline: e.target.value })} />
+          </label>
+          <button className="btn" onClick={saveTarget} disabled={busy || !editing.label.trim() || !editing.target.trim()}>
+            Save target
+          </button>
+          <button className="advance" onClick={() => setEditing(null)} disabled={busy}>
+            Never mind
+          </button>
+        </div>
+      ) : (
+        <div className="aptactions">
+          <button className="advance" onClick={() => setEditing({ label: '', target: '', deadline: '' })}>
+            Set a target
+          </button>
+        </div>
       )}
 
       <h3>Today's numbers</h3>

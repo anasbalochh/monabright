@@ -499,3 +499,42 @@ describe('the core every client gets', () => {
     expect(out.dashboards).toEqual(['Points']);
   });
 });
+
+describe('the dashboard measures what the owner is aiming at', () => {
+  it('their targets go in, and are tracked — seen: "$250,000 team premium" came out as no target at all', async () => {
+    const { withOwnerTargets } = await import('../packages/agents/src/builder.js');
+    const out = withOwnerTargets(
+      { name: 'Team', metrics: ['Agent CE Status', 'leads_contacted'] },
+      [
+        { key: 'team_premium', label: 'Team premium', target: 250000, origin: 'agent' },
+        { key: 'agent_promotions', label: 'Agents promoted', target: 2, origin: 'agent' },
+      ] as never,
+    );
+    expect(out.targets!.map((t) => t.key)).toEqual(['team_premium', 'agent_promotions']);
+    expect(out.metrics!.slice(0, 2)).toEqual(['team_premium', 'agent_promotions']);
+  });
+
+  it('a target the plan already has is not doubled', async () => {
+    const { withOwnerTargets } = await import('../packages/agents/src/builder.js');
+    const out = withOwnerTargets(
+      { targets: [{ key: 'team_premium', label: 'Premium', target: 300000 }] },
+      [{ key: 'team_premium', label: 'Team premium', target: 250000, origin: 'agent' }] as never,
+    );
+    expect(out.targets).toHaveLength(1);
+    expect(out.targets![0]!.target).toBe(300000);
+  });
+
+  it('a real deadline is accepted — the pattern had lost its backslashes and refused every date', async () => {
+    const { previewPlan } = await import('../packages/blocks/src/executor.js');
+    const plan = {
+      actions: [
+        {
+          actionId: 'dashboard.create',
+          input: { name: 'Numbers', metrics: ['team_premium'], targets: [{ key: 'team_premium', label: 'Team premium', target: 250000, deadline: '2026-12-31' }] },
+        },
+      ],
+    };
+    const out = previewPlan(plan as never);
+    expect(out.errors?.join(' ') ?? '').not.toMatch(/deadline/);
+  });
+});

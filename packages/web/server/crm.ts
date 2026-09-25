@@ -894,3 +894,39 @@ export async function scheduleFor(orgId: string): Promise<ScheduleView> {
     return { sends, groups };
   });
 }
+
+/**
+ * Set or change one target, from the dashboard.
+ *
+ * A dashboard with no target cannot say where anyone stands, and the only way
+ * a target arrived was the conversation. If the Coach missed it, or the goal
+ * changed, the owner had no way to fix it short of another build.
+ */
+export async function setTarget(
+  orgId: string,
+  input: { key?: string; label: string; target: unknown; deadline?: string | null },
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const label = String(input.label ?? '').trim();
+  if (!label) return { ok: false, error: 'Name the target.' };
+  const target = Number(String(input.target ?? '').replace(/[,$\s]/g, ''));
+  if (!Number.isFinite(target) || target <= 0) return { ok: false, error: 'The target needs to be a number above zero.' };
+  const deadline = input.deadline ? String(input.deadline) : null;
+  if (deadline && !/^\d{4}-\d{2}-\d{2}$/.test(deadline)) return { ok: false, error: 'The date is not a date.' };
+  const key =
+    (input.key && /^[a-z][a-z0-9_]{0,39}$/.test(input.key) ? input.key : null) ??
+    label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40);
+  if (!key) return { ok: false, error: 'Name the target with at least one letter.' };
+
+  return withOrg(orgId, async (db) => {
+    const dashboard = await db.selectOne<{ id: string; metrics: string[] | null }>('dashboards', {});
+    if (!dashboard) return { ok: false as const, error: 'No dashboard was built.' };
+    const row = { key, label, target, deadline, origin: 'agent' };
+    const existing = await db.selectOne<{ id: string }>('targets', { key });
+    if (existing) await db.update('targets', existing.id, row);
+    else await db.insert('targets', row);
+    // Tracked as well as targeted, so today's numbers can be entered for it.
+    const metrics = dashboard.metrics ?? [];
+    if (!metrics.includes(key)) await db.update('dashboards', dashboard.id, { metrics: [...metrics, key] });
+    return { ok: true as const };
+  });
+}

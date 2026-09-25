@@ -312,6 +312,8 @@ export const api = {
   dashboard: (id: string) => call<DashboardView>(`/api/sessions/${id}/dashboard`),
   recordSnapshot: (id: string, metrics: Record<string, string>) =>
     call<DashboardView>(`/api/sessions/${id}/snapshot`, { metrics }),
+  setTarget: (id: string, target: { key?: string; label: string; target: string; deadline?: string }) =>
+    call<DashboardView>(`/api/sessions/${id}/target`, target),
 
   // Each of these returns the whole list back. Booking writes reminder rows,
   // moving a meeting moves the unsent ones, and marking a no-show deletes

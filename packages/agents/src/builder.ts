@@ -350,10 +350,46 @@ export function beyondRequest(
   return problems;
 }
 
+type DashboardInput = {
+  metrics?: string[];
+  targets?: { key: string; label: string; target: number; deadline?: string }[];
+} & Record<string, unknown>;
+
+/**
+ * The owner's own targets on the dashboard, and tracked by it.
+ *
+ * Seen in production: a team leader said "promote 2 agents and hit $250,000
+ * in team premium", and the dashboard came out tracking "Agent CE Status" and
+ * "Team Active Status" with no target at all — so the one thing the brief
+ * asks of it, where they stand against where they need to be, it could not
+ * say. The targets are the owner's words, so code puts them in; the model
+ * still chooses the other signals.
+ */
+export function withOwnerTargets(
+  input: DashboardInput,
+  targets: Diagnosis['goals']['targets'],
+): DashboardInput {
+  const have = new Map((input.targets ?? []).map((t) => [t.key, t]));
+  for (const t of targets) {
+    if (!have.has(t.key)) {
+      have.set(t.key, {
+        key: t.key,
+        label: t.label,
+        target: t.target,
+        ...(t.deadline && /^\d{4}-\d{2}-\d{2}$/.test(t.deadline) ? { deadline: t.deadline } : {}),
+      });
+    }
+  }
+  const merged = [...have.values()].slice(0, 12);
+  const metrics = [...new Set([...merged.map((t) => t.key), ...(input.metrics ?? [])])].slice(0, 12);
+  return { ...input, metrics, targets: merged };
+}
+
 export function submitPlanTool(
   onAccept: (plan: BuildPlan) => void,
   requested?: Diagnosis['requested'],
   businessName = '',
+  targets: Diagnosis['goals']['targets'] = [],
 ): Tool {
   return {
     name: 'submit_plan',
@@ -401,6 +437,9 @@ export function submitPlanTool(
       for (const a of (input as { actions?: { actionId?: string; input?: unknown }[] })?.actions ?? []) {
         if (a?.actionId === 'consent.enable') {
           a.input = withCompliantWording((a.input ?? {}) as never, businessName);
+        }
+        if (a?.actionId === 'dashboard.create' && targets.length) {
+          a.input = withOwnerTargets((a.input ?? {}) as DashboardInput, targets);
         }
       }
       const parsed = BuildPlan.safeParse(input);
@@ -470,7 +509,14 @@ export async function planBuild(db: OrgDb, diagnosis: Diagnosis): Promise<PlanRe
           scenarioBrief(diagnosis),
       },
     ],
-    tools: [submitPlanTool((plan) => (submitted = plan), diagnosis.requested, diagnosis.business.legalName)],
+    tools: [
+      submitPlanTool(
+        (plan) => (submitted = plan),
+        diagnosis.requested,
+        diagnosis.business.legalName,
+        diagnosis.goals?.targets ?? [],
+      ),
+    ],
   });
 
   if (!submitted) {

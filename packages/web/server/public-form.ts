@@ -166,14 +166,23 @@ export async function submitPublicLead(
   }
 
   const at = Date.now();
-  const consents = (['marketing', 'transactional'] as const).map((kind) => ({
-    channel: 'sms' as const,
-    kind,
-    granted: value(`consent_${kind}`) === 'yes',
-    source: `form:${form.key}`,
-    textShown: form.consentText,
-    at,
-  }));
+  /**
+   * One row per channel the box names, for each kind.
+   *
+   * The boxes read "Text or email me…", and only an sms row was written — so
+   * a lead who ticked it was refused every email follow-up as no_consent.
+   * Found building a CRM in production and submitting its form.
+   */
+  const consents = (['marketing', 'transactional'] as const).flatMap((kind) =>
+    (['sms', 'email'] as const).map((channel) => ({
+      channel,
+      kind,
+      granted: value(`consent_${kind}`) === 'yes',
+      source: `form:${form.key}`,
+      textShown: form.consentText,
+      at,
+    })),
+  );
 
   const { addLead } = await import('./crm.js');
   const added = await addLead(form.orgId, {

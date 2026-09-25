@@ -39,6 +39,7 @@ import {
   moveLead,
   recordSnapshot,
   saveTeamMember,
+  setTarget,
   scheduleFor,
   teamFor,
 } from './crm.js';
@@ -831,6 +832,19 @@ async function route(
    * on pace. Snapshots are append-only in the database, so a correction is a
    * new reading rather than a rewrite.
    */
+  if (action === '/target' && method === 'POST') {
+    if (session.mode !== 'live') return bad('The dashboard needs live mode.', 409);
+    const set = await setTarget(session.orgId, {
+      key: body?.key,
+      label: String(body?.label ?? ''),
+      target: body?.target,
+      deadline: body?.deadline ?? null,
+    });
+    if (!set.ok) return bad(set.error);
+    const view = await dashboardFor(session.orgId);
+    return view ? ok(view) : bad('No dashboard was built.', 409);
+  }
+
   if (action === '/snapshot' && method === 'POST') {
     if (session.mode !== 'live') return bad('The dashboard needs live mode.', 409);
 

@@ -484,7 +484,9 @@ export const dashboardCreate = defineAction({
           label: z.string().min(1).max(80),
           target: z.number(),
           /** ISO date. Only when the owner gave a deadline. */
-          deadline: z.string().regex(/^d{4}-d{2}-d{2}$/).optional(),
+          // \d, not d: the pattern was missing its backslashes and refused every
+          // real date ("2026-12-31") while accepting "dddd-dd-dd".
+          deadline: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
         }),
       )
       .max(12)
@@ -518,20 +520,29 @@ export const dashboardCreate = defineAction({
     });
     effects.push({ entity: 'data_sources', entityId: source.id });
 
-    if (input.targets.length) {
-      const rows = await ctx.db.insertMany(
-        'targets',
-        input.targets.map((t) => ({
-          key: t.key,
-          label: t.label,
-          target: t.target,
-          deadline: t.deadline ?? null,
-          // Never 'imo': we have not read anything from an IMO. A target the
-          // owner stated is the only kind this product currently has.
-          origin: 'agent',
-        })),
-      );
-      effects.push(...rows.map((r) => ({ entity: 'targets', entityId: r.id })));
+    /**
+     * Targets are unique per org by key, so a second build naming the same
+     * target updated nothing and failed the insert — rolling back the whole
+     * build. One that exists is updated in place (and is not an effect: this
+     * build did not create it, so a later failure must not delete it).
+     */
+    for (const t of input.targets) {
+      const row = {
+        key: t.key,
+        label: t.label,
+        target: t.target,
+        deadline: t.deadline ?? null,
+        // Never 'imo': we have not read anything from an IMO. A target the
+        // owner stated is the only kind this product currently has.
+        origin: 'agent',
+      };
+      const existing = await ctx.db.selectOne<{ id: string }>('targets', { key: t.key });
+      if (existing) {
+        await ctx.db.update('targets', existing.id, row);
+      } else {
+        const inserted = await ctx.db.insert('targets', row);
+        effects.push({ entity: 'targets', entityId: inserted.id });
+      }
     }
 
     return effects;
