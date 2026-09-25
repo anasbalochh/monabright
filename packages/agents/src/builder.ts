@@ -205,6 +205,19 @@ export async function planBuild(db: OrgDb, diagnosis: Diagnosis): Promise<PlanRe
     agent: 'builder',
     system: SYSTEM,
     maxTurns: 4,
+    /**
+     * Room to write the whole plan in one call.
+     *
+     * The default 4,096 is a sensible ceiling for a conversational reply and
+     * the wrong one here: a plan carries the actual message bodies of every
+     * sequence, and for a team leader with recruiting and client follow-up it
+     * does not fit. It stopped mid-tool-call, twice, in production — the run
+     * recorded ok and the plan never arrived.
+     *
+     * Output is billed per token used, not per token allowed, so a larger
+     * ceiling costs nothing until it is needed; the spend caps still bind.
+     */
+    maxTokens: 16_000,
     messages: [
       {
         role: 'user',
@@ -253,7 +266,28 @@ export async function planBuild(db: OrgDb, diagnosis: Diagnosis): Promise<PlanRe
   });
 
   if (!submitted) {
-    return { ok: false, errors: ['The builder did not submit a valid plan'], runId: result.runId };
+    /**
+     * Two ways to get here, and they want different answers.
+     *
+     * Cut off means the plan was being written and ran out of room — the
+     * submit_plan call never finished, so nothing arrived. That happened in
+     * production at exactly 4,096 output tokens, twice, and the owner was told
+     * "the builder did not submit a valid plan": true, and no use to anybody.
+     * Sequences carry real message bodies, so a plan for a team leader with
+     * recruiting and client follow-up is long.
+     *
+     * The other way is the model deciding not to call the tool at all, which
+     * is a different problem and is not fixed by more room.
+     */
+    return {
+      ok: false,
+      errors: [
+        result.truncated
+          ? 'The plan was cut off before it could be submitted — it needed more room than the model was given.'
+          : 'The builder did not submit a valid plan',
+      ],
+      runId: result.runId,
+    };
   }
 
   const plan = submitted as BuildPlan;

@@ -79,6 +79,17 @@ export interface RunOptions {
   tools?: Tool[];
   maxTurns?: number;
   maxTokens?: number;
+  /**
+   * The model call itself, so the loop around it can be tested.
+   *
+   * The same seam sendSms and both sweeps have. It exists because the things
+   * worth checking here — a response cut off at max_tokens, a spend cap
+   * reached between turns — are invisible from outside and cost real money to
+   * reproduce against the API.
+   */
+  create?: (
+    req: Anthropic.MessageCreateParamsNonStreaming,
+  ) => Promise<Anthropic.Message>;
 }
 
 /**
@@ -97,6 +108,16 @@ export interface RunResult {
   text: string;
   messages: Anthropic.MessageParam[];
   costUsd: number;
+  /**
+   * The model ran out of room before it finished.
+   *
+   * Worth a field of its own because of how it looks when it is not one: the
+   * Builder's plan was cut off at exactly 4,096 output tokens, so the
+   * submit_plan call never arrived, the run recorded "ok" because nothing
+   * threw, and the owner was told "the builder did not submit a valid plan".
+   * True, useless, and it cost two Sonnet runs to find out why.
+   */
+  truncated?: boolean;
 }
 
 /**
@@ -227,7 +248,8 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
 
   try {
     for (let turn = 0; turn < (opts.maxTurns ?? 12); turn++) {
-      const res = await anthropic().messages.create({
+      const call = opts.create ?? ((req) => anthropic().messages.create(req));
+      const res = await call({
         model,
         max_tokens: opts.maxTokens ?? 4096,
 
@@ -280,6 +302,17 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
         };
       }
 
+      /**
+       * Cut off mid-sentence.
+       *
+       * A response that hits max_tokens stops wherever it happens to be, which
+       * for a tool call means the call never arrives at all. Nothing throws,
+       * so without this the run is recorded as a success that produced
+       * nothing, and whatever was waiting for the tool call reports its own
+       * generic failure instead.
+       */
+      const truncated = res.stop_reason === 'max_tokens';
+
       const calls = res.content.filter((b): b is Anthropic.ToolUseBlock => b.type === 'tool_use');
       if (calls.length === 0) {
         const text = res.content
@@ -287,8 +320,17 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
           .map((b) => b.text)
           .join('');
         const cost = costUsd(model, usage);
-        await finish(opts.db, runId, messages, usage, cost, started, 'ok');
-        return { runId, text, messages, costUsd: cost };
+        await finish(
+          opts.db,
+          runId,
+          messages,
+          usage,
+          cost,
+          started,
+          'ok',
+          truncated ? `cut off at max_tokens (${opts.maxTokens ?? 4096})` : undefined,
+        );
+        return { runId, text, messages, costUsd: cost, truncated };
       }
 
       const results: Anthropic.ToolResultBlockParam[] = [];

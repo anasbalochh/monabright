@@ -157,6 +157,14 @@ const MUTATIONS = [
     to: '    void reminder;',
   },
 
+  // ------------------------------------------------------------- the models
+  {
+    name: 'a cut-off answer is not reported as cut off',
+    file: 'packages/agents/src/run.ts',
+    from: "      const truncated = res.stop_reason === 'max_tokens';",
+    to: '      const truncated = false;',
+  },
+
   // ---------------------------------------------------------- conversations
   {
     name: 'a conversation is not written back, so every turn after the first is lost',
