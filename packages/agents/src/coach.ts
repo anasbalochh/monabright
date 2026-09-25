@@ -1,3 +1,4 @@
+import { briefing, isRepeat } from './interview.js';
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import { z } from 'zod';
 import {
@@ -599,11 +600,64 @@ export function coachTools(draft: DiagnosisDraft, db?: OrgDb): Tool[] {
   ];
 }
 
+/** How many turns an interview may take before it has to stop asking. */
+const MAX_TURNS = 24;
+
 export async function runCoachTurn(
   deps: CoachDeps,
   draft: DiagnosisDraft,
   history: { role: 'user' | 'assistant'; content: string }[],
 ) {
+  const result = await turn(deps, draft, history);
+
+  /**
+   * One question asked twice is the owner's turn wasted.
+   *
+   * Caught here rather than prevented by asking the model not to, because it
+   * was asked not to — rule 6 has said so since the beginning, and the
+   * conversation that prompted this asked the same thing seven times anyway.
+   * A model cannot keep a promise about state it has to infer from a
+   * transcript.
+   *
+   * One retry, with the repeat named. If it comes back with the same question
+   * again the answer stands: another call would be a third wasted turn and a
+   * third charge, and the briefing has already closed that subject, so what
+   * comes back next turn will be different.
+   */
+  if (isRepeat(result.text, history)) {
+    const again = await turn(deps, draft, history, result.text);
+    return again;
+  }
+
+  return result;
+}
+
+async function turn(
+  deps: CoachDeps,
+  draft: DiagnosisDraft,
+  history: { role: 'user' | 'assistant'; content: string }[],
+  repeated?: string,
+) {
+  /**
+   * What the model is told about its own conversation.
+   *
+   * A message rather than part of the system prompt, because the system
+   * prompt is large, stable and cached — and this changes every turn. It sits
+   * at the end, where the cache breakpoint already is.
+   */
+  const note = history.length
+    ? [
+        {
+          role: 'user' as const,
+          content:
+            briefing(draft.get(), history, { turnsTaken: history.length, maxTurns: MAX_TURNS }) +
+            (repeated
+              ? `\n\nYou just wrote this, and it repeats a question already asked:\n"${repeated.slice(0, 300)}"\nAsk something else from the open list, or call complete_diagnosis.`
+              : ''),
+        },
+      ]
+    : [];
+
   return runAgent({
     db: deps.db,
     task: 'coach.converse',
@@ -622,7 +676,7 @@ export async function runCoachTurn(
     // it before they may speak, and a three-paragraph hello is the worst first
     // impression this product can make.
     messages: history.length
-      ? history.map((m) => ({ role: m.role, content: m.content }))
+      ? [...history.map((m) => ({ role: m.role, content: m.content })), ...note]
       : [
           {
             role: 'user' as const,
