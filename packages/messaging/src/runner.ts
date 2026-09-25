@@ -221,7 +221,7 @@ async function runOne(
         orgId: db.orgId,
         contactId: enrollment.contact_id,
         to,
-        body: step.body,
+        body: renderForContact(step.body, contact),
         ...(step.channel === 'email' && step.subject ? { subject: step.subject } : {}),
         kind: 'marketing',
         idempotencyKey,
@@ -272,6 +272,19 @@ async function runOne(
  */
 function renderAlert(body: string, contact: ContactRow | null): string {
   return body.replace(/\{first_name\}/g, contact?.first_name?.trim() || 'a contact');
+}
+
+/**
+ * Puts the lead's own name into a message addressed to them.
+ *
+ * Only the owner's alerts were rendered, so every follow-up the Builder wrote
+ * as "Hi {first_name}," went to the lead with the braces in it — found by
+ * building a CRM in production and reading the message rows. Same single
+ * field, same reasoning as renderAlert; the fallback is a greeting, not a
+ * label, because this one is read by the person it names.
+ */
+export function renderForContact(body: string, contact: Pick<ContactRow, 'first_name'> | null): string {
+  return body.replace(/\{\{?\s*first_name\s*\}?\}/g, contact?.first_name?.trim() || 'there');
 }
 
 /** Move to the next step, or finish. */
