@@ -80,6 +80,8 @@ export function Leads({
    * production — every follow-up for a hand-added lead refused no_consent.
    * Unticked by default: the owner has to assert it, not untick it.
    */
+  /** The name just added, highlighted until the next one. */
+  const [recent, setRecent] = useState<string | null>(null);
   const [agreedSms, setAgreedSms] = useState(false);
   const [agreedEmail, setAgreedEmail] = useState(false);
   const [layout, setLayout] = useState<Tab>('board');
@@ -149,6 +151,7 @@ export function Leads({
     setContact('');
     setAgreedSms(false);
     setAgreedEmail(false);
+    setRecent(n);
     onAdd(n, contact.trim(), { sms: agreedSms, email: agreedEmail });
   }
 
@@ -220,6 +223,12 @@ function Consent({ records }: { records: ConsentRecord[] }) {
         </div>
       </div>
 
+      {recent && board.leads.some((l) => l.name === recent) && (
+        <p className="addednote">
+          Saved: <strong>{recent}</strong> is in “{board.leads.find((l) => l.name === recent)!.stage}”.
+        </p>
+      )}
+
       <div className="toggle">
         <button className={layout === 'board' ? 'on' : ''} onClick={() => setLayout('board')}>
           Board
@@ -265,9 +274,10 @@ function Consent({ records }: { records: ConsentRecord[] }) {
                 {inStage.map((lead) => {
                   const onward = next(lead.stage);
                   return (
-                    <article className="leadcard" key={lead.id}>
+                    <article className={`leadcard ${recent && lead.name === recent ? 'fresh' : ''}`} key={lead.id}>
                       <div className="leadname">
                         {lead.name}
+                        {recent && lead.name === recent && <span className="justadded">Just added</span>}
                         {lead.sample && <span className="sample">Sample</span>}
                       </div>
                       {lead.contact && <div className="leadcontact">{lead.contact}</div>}

@@ -348,7 +348,13 @@ export function App() {
         />
       )}
 
+      {/*
+        In a scrolling page like every other screen. The shell does not scroll
+        — each screen brings its own — and the board did not, so anything
+        below the first row of stages could not be reached. Found by the owner.
+      */}
       {screen === 'leads' && session?.board && (
+        <div className="page">
         <Leads
           board={session.board}
           busy={busy}
@@ -360,6 +366,7 @@ export function App() {
           onMove={moveLead}
           onBack={() => setScreen(session.plan ? 'plan' : 'landing')}
         />
+        </div>
       )}
     </div>
   );
