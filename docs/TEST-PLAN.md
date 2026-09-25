@@ -147,3 +147,65 @@ Answer in these words; the point is to see Sage handle a real person, not a scri
 ## 8. Results of the latest run
 
 Filled in after each full run. Newest first.
+
+### Run 2026-09-25/26 — production (`hnd1`), owner's own account, Chrome
+
+Personas: **P2** Marcus Hill (team leader) end to end; **P3** Priya Shah (email only) end to end; **P1** Sara Mitchell earlier the same day. Model cost of the whole run ≈ $0.35.
+
+| ID | Result | Notes |
+|---|---|---|
+| A-01 | ✅ | Log in / Sign up in the header; `/login`, `/signup` open the form |
+| A-02 | ⏸ | Password entry is the owner's to do; the run used an account already signed in |
+| A-03 | ✅ | Open my CRM shown when signed in; an expired CRM session reopens itself |
+| A-04 | ✅ | Automated (`tests/accounts.test.ts`) |
+| C-01 | ✅ | Greeting in 3 s; Sage (figure of light) idle, "Your turn", 18-item checklist |
+| C-02 | ✅ | Message moves right at once, box clears, dots, Sage switches to *thinking* |
+| C-03 | ✅ | "Two businesses: your own book and the override on what your six write" |
+| C-04 | ✅ | Team questions: CE, chargebacks, who is active |
+| C-05 | ✅ | Legal name, entity, email, phone, state recorded as given |
+| C-06 | ✅ after fix | Run 1 re-asked "what happens after no answer" three ways → topic guard added; run 2 did not re-ask |
+| C-07 | ✅ after fix | Run 1 asked another question after "that's everything" → finish guard added; run 2 summarised at once (21 s) |
+| C-08 | ✅ | 21 messages, none lost |
+| C-09 | ✅ | Turns 4–12 s (were 13–30 s); summary 21–34 s |
+| C-10 | ✅ | "Email only" → summary became email-only, no carrier registration |
+| C-11 | ✅ | Automated (`tests/model-errors.test.ts`) |
+| V-01 | ⚠️ | Browser voice not exercised in this run (needs a microphone) |
+| V-02 | ⏸ | Needs `VAPI_PUBLIC_KEY` |
+| S-01 | ✅ | |
+| S-02 | ✅ | P2: pipeline, text + email follow-up, **lead form** (core), dashboard, team roster |
+| S-03 | ✅ | "2 things Sage was not sure about" |
+| S-04 | ✅ | Remove works (earlier run) |
+| S-05 | ✅ | Automated; seen live as "(text)" / "(email)" |
+| B-01 | ✅ | |
+| B-02 | ✅ | Nothing extra |
+| B-03 | ⚠️ | 15–39 s; under the 60 s host limit, above the 30 s aim on the larger plan |
+| B-04 | ✅ | Nothing left out |
+| B-05 | ✅ | |
+| B-06 | ✅ | |
+| B-07 | ✅ | No carrier step without Twilio |
+| B-08 | ✅ | (earlier run) |
+| B-09 | ✅ after fix | Built in 5 s; "What exists now" lists tables (was empty) |
+| B-10 | ✅ after fix | Second build into the same account failed on `data_sources` → fixed; newest pipeline and dashboard shown |
+| CRM-01 | ✅ after fix | No sample leads; scrolls; form leads appear without a reload (was stale) |
+| CRM-02 | ✅ | ~2 s (was ~7 s before moving functions to Tokyo); Just added; Email OK |
+| CRM-03 | ✅ | |
+| CRM-04 | ✅ | |
+| CRM-05 | ✅ | (earlier run) |
+| CRM-06 | ✅ | Keisha added: level 65, TX, 30 override pts, CE date, "$1,200 would come back if their business lapsed"; sorted first |
+| CRM-07 | ✅ after fix | "Team premium 142,000 of 250,000 · 108,000 to go". Targets had been dropped at approval → fixed; Set a target added |
+| CRM-08 | ✅ | |
+| CRM-09 | ✅ | Resume after reload, and after expiry |
+| F-01 | ✅ | |
+| F-02 | ✅ | Two boxes, marketing + non-marketing, unticked, not required |
+| F-03 | ✅ | Legal name, STOP, HELP, frequency, not sold/shared, message and data rates |
+| F-04 | ✅ after fix | Consent now recorded for both channels the box names (was sms only) |
+| M-01 | ✅ | "Hi Nora," recorded, `simulated` |
+| M-02 | ✅ | `no_consent` for a lead without consent |
+| M-03 | ✅ | `campaign_not_approved` without a carrier |
+| M-04 | ✅ | |
+| M-05 | ⏸ | Needs `RESEND_API_KEY` + `EMAIL_DOMAIN` |
+| M-06 | ✅ | Automated (`tests/email-resend.test.ts`) |
+
+**Bugs found and fixed in this run** (all with tests): re-asking recorded topics; ignoring "write the summary"; targets wiped by the judgement; targets and channels dropped by the summary screen; form consent recorded for sms only; stale board; empty "What exists now"; second build failing on data sources and on targets; deadline pattern refusing real dates; dashboards unable to take a target; sessions expiring mid-use; page losing its place on reload.
+
+**Still open:** B-03 plan time on large plans (39 s); V-01 not exercised; everything marked ⏸ needs an outside account.
