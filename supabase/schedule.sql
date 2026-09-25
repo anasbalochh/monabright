@@ -43,8 +43,12 @@
 --
 -- ---------------------------------------------------------------------------
 
+-- If the two create extension lines fail, the SQL editor is running as a role
+-- that may not install them, and everything after this is skipped — which is
+-- what it looks like when the secrets are in the vault and no job exists.
+-- Enable both from Database → Extensions in the dashboard and run this again.
 create extension if not exists pg_cron;
-create extension if not exists pg_net;
+create extension if not exists pg_net with schema extensions;
 
 /**
  * One call per job, not one per tenant.
@@ -82,6 +86,25 @@ revoke all on function public.poke_app(text, int) from public, anon, authenticat
 
 comment on function public.poke_app is
   'Calls one of the app''s scheduled jobs with the shared secret. Used by cron only.';
+
+-- ---------------------------------------------------------------------------
+-- PROVE IT ANSWERS BEFORE SCHEDULING IT
+-- ---------------------------------------------------------------------------
+--
+-- One call by hand first. A job that runs every minute and fails every minute
+-- looks exactly like a job that works, from the schedule alone — so the 200
+-- comes first and the schedule second.
+--
+--   select public.poke_app('sequences', 50);
+--
+-- then, a moment later (pg_net answers asynchronously):
+--
+--   select status_code, content::text from net._http_response
+--   order by created desc limit 1;
+--
+-- 200 with {"ok":true,"ran":N,...} means the whole chain works: this database,
+-- the deployed app, and every org it ran. 401 means the INTERNAL_SECRET here
+-- and the one on the app are not the same value.
 
 -- ------------------------------------------------------------ sequence tick
 --
