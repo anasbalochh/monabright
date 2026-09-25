@@ -15,6 +15,8 @@ const STEPS: { key: Screen; label: string }[] = [
   { key: 'plan', label: 'Build' },
 ];
 
+const ACCOUNT_REASON = 'Log in to open your CRM, or create an account and talk to Sage to build one.';
+
 export function App() {
   const [screen, setScreen] = useState<Screen>('landing');
   const [session, setSession] = useState<SessionView | null>(null);
@@ -26,7 +28,12 @@ export function App() {
   } | null>(null);
   const [identity, setIdentity] = useState<Identity | null>(account.current());
   /** What to do once the owner has signed in, and where to go if they back out. */
-  const [afterAuth, setAfterAuth] = useState<{ reason: string; then(): void; back: Screen } | null>(null);
+  const [afterAuth, setAfterAuth] = useState<{
+    reason: string;
+    then(): void;
+    back: Screen;
+    mode: 'signup' | 'signin';
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [problems, setProblems] = useState<string[]>([]);
@@ -43,6 +50,11 @@ export function App() {
 
   useEffect(() => {
     api.health().then(setHealth).catch(() => setHealth({ mode: 'demo', missingEnv: [] }));
+    // /login and /signup are real addresses, so a link to either lands on the form.
+    const path = window.location.pathname.replace(/\/+$/, '');
+    if (path === '/login' || path === '/signup') {
+      askToSignIn(ACCOUNT_REASON, openIfBuilt, 'landing', path === '/login' ? 'signin' : 'signup');
+    }
   }, []);
 
   async function guard<T>(fn: () => Promise<T>): Promise<T | null> {
@@ -111,9 +123,28 @@ export function App() {
       setScreen('plan');
     });
 
-  function askToSignIn(reason: string, then: () => void, back: Screen) {
-    setAfterAuth({ reason, then, back });
+  function askToSignIn(
+    reason: string,
+    then: () => void,
+    back: Screen,
+    mode: 'signup' | 'signin' = 'signup',
+  ) {
+    setAfterAuth({ reason, then, back, mode });
     setScreen('auth');
+    try {
+      window.history.replaceState(null, '', mode === 'signin' ? '/login' : '/signup');
+    } catch {
+      // The address bar is a nicety.
+    }
+  }
+
+  function leaveAuth(to: Screen) {
+    setScreen(to);
+    try {
+      window.history.replaceState(null, '', '/');
+    } catch {
+      // As above.
+    }
   }
 
   /**
@@ -153,6 +184,21 @@ export function App() {
       setSession(s);
       setScreen('leads');
     });
+
+  /**
+   * After signing in from the header: straight to the CRM when there is one.
+   * An account with nothing built yet is not an error — it is somebody who
+   * has not talked to Sage yet, and the landing page is where they start.
+   */
+  const openIfBuilt = async () => {
+    try {
+      const s = await api.workspace();
+      setSession(s);
+      setScreen('leads');
+    } catch {
+      setScreen('landing');
+    }
+  };
 
   const signOut = () => {
     account.signOut();
@@ -220,12 +266,20 @@ export function App() {
                 </button>
               </>
             ) : (
-              <button
-                className="linkish"
-                onClick={() => askToSignIn('Sign in to open the CRM you built.', openWorkspace, 'landing')}
-              >
-                Sign in
-              </button>
+              <>
+                <button
+                  className="btn plain small"
+                  onClick={() => askToSignIn(ACCOUNT_REASON, openIfBuilt, screen, 'signin')}
+                >
+                  Log in
+                </button>
+                <button
+                  className="btn small"
+                  onClick={() => askToSignIn(ACCOUNT_REASON, openIfBuilt, screen, 'signup')}
+                >
+                  Sign up
+                </button>
+              </>
             )}
           </span>
         )}
@@ -234,13 +288,15 @@ export function App() {
 
       {screen === 'auth' && afterAuth && (
         <Auth
+          key={afterAuth.mode}
           reason={afterAuth.reason}
+          initialMode={afterAuth.mode}
           onDone={(who) => {
             setIdentity(who);
-            setScreen(afterAuth.back);
+            leaveAuth(afterAuth.back);
             afterAuth.then();
           }}
-          onCancel={() => setScreen(afterAuth.back)}
+          onCancel={() => leaveAuth(afterAuth.back)}
         />
       )}
 

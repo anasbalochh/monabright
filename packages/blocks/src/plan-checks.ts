@@ -32,31 +32,6 @@ export function planProblems(steps: Step[]): string[] {
   const pipelines = inputs<PipelineInput>('pipeline.create');
   const problems: string[] = [];
 
-  /**
-   * A follow-up nothing starts.
-   *
-   * Seen in a real plan: "No Show Recovery", "Thinking It Over Follow-Up" and
-   * "New Client Onboarding" built with no trigger for any of them. Each would
-   * have sat in the CRM looking like automation and never sent a message.
-   *
-   * One sequence may go without: it is what a new lead starts when they arrive
-   * and no trigger on the first stage says otherwise (see addLead). A second
-   * has no way in at all.
-   */
-  const started = new Set(triggers.map((t) => t.sequenceName));
-  const unstarted = sequences.filter((s) => !started.has(s.name));
-  if (unstarted.length > 1) {
-    const [, ...rest] = unstarted;
-    for (const s of rest) {
-      problems.push(
-        `sequence "${s.name}" has nothing that starts it. Add a trigger.create for it — a ` +
-          'stage_change on the stage that means it (a "No Show" stage for a no-show follow-up), or a ' +
-          'date_field / birthday for a date — or remove it. Only one sequence may go without a ' +
-          `trigger, and that one is what new leads start: here that is "${unstarted[0]!.name}".`,
-      );
-    }
-  }
-
   // A trigger naming a sequence the plan does not build.
   const built = new Set(sequences.map((s) => s.name));
   for (const t of triggers) {

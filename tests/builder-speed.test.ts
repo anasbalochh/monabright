@@ -257,24 +257,6 @@ describe('a plan is checked as a whole, not only action by action', () => {
     input: { name, kind: 'stage_change', onStage: stage, sequenceName },
   });
 
-  it('a second follow-up that nothing starts is sent back — seen: three of them in one real plan', async () => {
-    const { planProblems } = await import('../packages/blocks/src/plan-checks.js');
-    const steps = [pipeline, seq('New Lead Follow-Up'), seq('No Show Recovery')].map((a) => ({
-      action: { id: a.actionId },
-      input: a.input,
-    }));
-    const problems = planProblems(steps);
-    expect(problems).toHaveLength(1);
-    expect(problems[0]).toMatch(/"No Show Recovery" has nothing that starts it/);
-  });
-
-  it('one untriggered follow-up is fine: it is what new leads start', async () => {
-    const { planProblems } = await import('../packages/blocks/src/plan-checks.js');
-    const steps = [pipeline, seq('New Lead Follow-Up'), seq('No Show Recovery'), onStage('No show', 'No Show', 'No Show Recovery')]
-      .map((a) => ({ action: { id: a.actionId }, input: a.input }));
-    expect(planProblems(steps)).toEqual([]);
-  });
-
   it('a trigger on a stage the pipeline does not have is sent back before the owner approves it', async () => {
     const { planProblems } = await import('../packages/blocks/src/plan-checks.js');
     const steps = [pipeline, seq('No Show Recovery'), onStage('No show', 'Missed', 'No Show Recovery')]
@@ -288,8 +270,94 @@ describe('a plan is checked as a whole, not only action by action', () => {
     expect(planProblems(steps).join(' ')).toMatch(/starts "B", which this plan does not create/);
   });
 
-  it('and the Builder is told the rule before it tries', async () => {
-    const { builderSystemPrompt } = await import('../packages/agents/src/builder.js');
-    expect(builderSystemPrompt()).toMatch(/at most ONE sequence may have\s+no trigger/);
+});
+
+describe('the build is the summary the owner approved, nothing more', () => {
+  // Seen: a summary asking for one SMS follow-up became a plan with no-show,
+  // thinking-it-over, onboarding, renewal and birthday sequences as well.
+  const requested = {
+    pipelines: [{ name: 'Life Insurance Pipeline', stages: ['New Lead', 'Contacted'] }],
+    sequences: [
+      { name: 'Bought Lead Follow-Up', channel: 'sms' as const, stepCount: 5 },
+      { name: 'Bought Lead Follow-Up Email', channel: 'email' as const, stepCount: 3 },
+    ],
+    forms: [],
+    dashboards: ['Cases Written vs Target'],
+    modules: [],
+    trackTeam: false,
+    customFields: [],
+  };
+  const plan = (...actions: { actionId: string; input: unknown }[]) => ({ actions }) as never;
+  const seq = (name: string) => ({ actionId: 'sequence.create', input: { name } });
+
+  it('exactly what was asked for goes through', async () => {
+    const { beyondRequest } = await import('../packages/agents/src/builder.js');
+    expect(
+      beyondRequest(
+        plan(
+          { actionId: 'consent.enable', input: {} },
+          { actionId: 'notify.enable', input: {} },
+          { actionId: 'pipeline.create', input: { name: 'Life Insurance Pipeline' } },
+          seq('Bought Lead Follow-Up'),
+          seq('bought lead follow-up email'),
+          { actionId: 'dashboard.create', input: { name: 'Cases Written vs Target' } },
+        ),
+        requested,
+      ),
+    ).toEqual([]);
+  });
+
+  it('a follow-up nobody asked for is sent back, with the names that were asked for', async () => {
+    const { beyondRequest } = await import('../packages/agents/src/builder.js');
+    const problems = beyondRequest(plan(seq('Bought Lead Follow-Up'), seq('No Show Recovery')), requested);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatch(/sequence "No Show Recovery" is not in the approved summary/);
+    expect(problems[0]).toMatch(/"Bought Lead Follow-Up Email"/);
+  });
+
+  it('so is a renamed one, a field nobody asked for, and team tracking that was not requested', async () => {
+    const { beyondRequest } = await import('../packages/agents/src/builder.js');
+    const problems = beyondRequest(
+      plan(
+        { actionId: 'pipeline.create', input: { name: 'Lead Pipeline' } },
+        { actionId: 'field.define', input: { key: 'license_exam_status' } },
+        { actionId: 'team.enable', input: {} },
+      ),
+      requested,
+    );
+    expect(problems.join(' ')).toMatch(/pipeline "Lead Pipeline"/);
+    expect(problems.join(' ')).toMatch(/custom field "license_exam_status"/);
+    expect(problems.join(' ')).toMatch(/team\.enable/);
+  });
+
+  it('but the date a requested trigger reads is allowed', async () => {
+    const { beyondRequest } = await import('../packages/agents/src/builder.js');
+    const withBirthday = { ...requested, sequences: [{ name: 'Birthday Message', channel: 'sms' as const, stepCount: 1 }] };
+    expect(
+      beyondRequest(
+        plan(
+          seq('Birthday Message'),
+          { actionId: 'field.define', input: { key: 'date_of_birth' } },
+          { actionId: 'trigger.create', input: { sourceField: 'date_of_birth', sequenceName: 'Birthday Message' } },
+        ),
+        withBirthday,
+      ),
+    ).toEqual([]);
+  });
+
+  it('checked where the plan is submitted, so the Builder fixes it in the same run', async () => {
+    const { submitPlanTool } = await import('../packages/agents/src/builder.js');
+    const out = (await submitPlanTool(() => {}, requested).run({
+      actions: [{ actionId: 'sequence.create', input: { name: 'No Show Recovery' } }],
+    })) as { accepted: boolean; problems: string[] };
+    expect(out.accepted).toBe(false);
+    expect(out.problems.join(' ')).toMatch(/not in the approved summary/);
+  });
+
+  it('and the prompt no longer hands it a list of extra things to build', async () => {
+    const { builderSystemPrompt, scenarioBrief } = await import('../packages/agents/src/builder.js');
+    expect(builderSystemPrompt()).toMatch(/nothing else/);
+    expect(builderSystemPrompt()).not.toMatch(/Build the patterns it lists/);
+    expect(scenarioBrief).toBeTypeOf('function');
   });
 });

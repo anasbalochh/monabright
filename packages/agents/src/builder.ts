@@ -46,16 +46,18 @@ owner in plain English, and then applies it.
 
 # Rules
 
-1. Only provision what the diagnosis asked for under "requested". If the
-   diagnosis did not ask for it, do not build it. An extra pipeline nobody
-   requested is a support call later.
+1. Build exactly what the diagnosis lists under "requested" — the summary the
+   owner read and approved — and nothing else. Every pipeline, sequence, form,
+   dashboard and custom field in the plan must be one listed there, under the
+   SAME name. A plan with anything extra is sent back. What is always allowed
+   on top: consent.enable, notify.enable, a2p.register, the trigger that
+   starts a requested sequence, and the date field that trigger reads.
 
    Read "painPoints" first. Every item under "requested" is there to answer one
    of them — a sequence answers leads going cold, a form answers leads having
-   no way to arrive, a pipeline answers leads living in a spreadsheet. Name the
-   sequence, the pipeline and the form after the problem they solve, in the
-   owner's own words, so the first thing they see on their own system is the
-   thing they told you was wrong.
+   no way to arrive, a pipeline answers leads living in a spreadsheet. Use
+   that to write each one well — the wording, the timing — but keep the names
+   exactly as "requested" has them; they are what the owner approved.
 
 2. Do not act on a field whose confidence is "assumed" or "missing" where
    getting it wrong would matter. Leave it out; the owner is asked directly.
@@ -80,11 +82,10 @@ owner in plain English, and then applies it.
    confuses the owner on their first day.
 
 6. The scenario below was matched to this business by code, from the build
-   library. It tells you which proven patterns fit and, just as importantly,
-   which ones do not fit yet. Build the patterns it lists. Do not reach for
-   one it left out — a pattern is left out because this product cannot start
-   it, and provisioning something that never fires is worse than not
-   provisioning it.
+   library. It is reference for HOW to build what was requested — the
+   cadence, the channel, where a human takes over — never a list of extra
+   things to build. Use a pattern only for an item under "requested" that it
+   fits. A pattern listed as not buildable yet must not be planned at all.
 
 7. Never invent message wording that makes a claim. Copy about products, tax
    or health needs the owner's approval (WFB-RUL-011), and nothing you write
@@ -116,10 +117,10 @@ owner in plain English, and then applies it.
    "No Show" stage to fire on. A new lead arrives on the FIRST stage, and a
    stage_change on that stage is what starts on arrival.
 
-   Every sequence needs one of these to start it. A sequence with no trigger
-   never sends anything — with one exception: at most ONE sequence may have
-   no trigger, and it becomes what every new lead starts. A second
-   untriggered sequence is refused.
+   A sequence with no trigger is what every new lead starts when they
+   arrive. So a requested sequence meant for another moment — a no-show, a
+   birthday, a renewal — must have its trigger, or it will be sent to every
+   new lead instead.
 
    A DAY ON THE CALENDAR, for everybody rather than for one person. kind
    "recurring_yearly" with onMonth and onDay (the holiday text, the annual
@@ -221,7 +222,8 @@ export function scenarioBrief(diagnosis: Diagnosis): string {
   return [
     `# Matched scenario: ${scenario.scenarioId}, ${scenario.title}`,
     '',
-    'Patterns to build, in this order:',
+    'Proven patterns for this kind of business. Reference for how to build what',
+    'was requested — not a list of things to add:',
     fits || '  (none)',
     '',
     'Considered and NOT buildable yet. Do not plan these, and do not substitute',
@@ -243,7 +245,61 @@ export interface PlanResult {
  * The one tool the Builder has. Checks a plan against the catalog as it is
  * submitted, so problems go back to the model inside the same run.
  */
-export function submitPlanTool(onAccept: (plan: BuildPlan) => void): Tool {
+/**
+ * What in a plan the owner did not ask for.
+ *
+ * The owner approves a summary, and the build must be that summary. A real
+ * plan built follow-ups for no-shows, birthdays, renewals and recruits for an
+ * owner whose summary asked for none of them, because the prompt also handed
+ * the Builder a list of "patterns to build" and it followed that instead. The
+ * prompt is fixed too, but this part does not depend on the model reading it:
+ * names are compared in code.
+ */
+export function beyondRequest(plan: BuildPlan, requested: Diagnosis['requested']): string[] {
+  const norm = (s: string) => s.trim().toLowerCase();
+  const inputs = <T>(id: string) =>
+    plan.actions.filter((a) => a.actionId === id).map((a) => (a.input ?? {}) as T);
+  const list = (names: string[]) => (names.length ? names.map((n) => `"${n}"`).join(', ') : 'none');
+  const problems: string[] = [];
+
+  const check = (kind: string, planned: string[], allowed: string[]) => {
+    const ok = new Set(allowed.map(norm));
+    for (const name of planned) {
+      if (!ok.has(norm(name))) {
+        problems.push(
+          `${kind} "${name}" is not in the approved summary. Requested: ${list(allowed)}. ` +
+            'Remove it, or use the requested name exactly.',
+        );
+      }
+    }
+  };
+
+  check('sequence', inputs<{ name: string }>('sequence.create').map((s) => s.name), requested.sequences.map((s) => s.name));
+  check('pipeline', inputs<{ name: string }>('pipeline.create').map((p) => p.name), requested.pipelines.map((p) => p.name));
+  check('form', inputs<{ name: string }>('form.create').map((f) => f.name), requested.forms.map((f) => f.name));
+  check('dashboard', inputs<{ name: string }>('dashboard.create').map((d) => d.name), requested.dashboards);
+
+  // A field is in scope when it was requested, or when a trigger in this plan
+  // reads it — a requested birthday message needs the birthday somewhere.
+  const readByTrigger = inputs<{ sourceField?: string }>('trigger.create')
+    .map((t) => t.sourceField ?? '')
+    .filter(Boolean);
+  check(
+    'custom field',
+    inputs<{ key: string }>('field.define').map((f) => f.key),
+    [...requested.customFields.map((f) => f.key), ...readByTrigger],
+  );
+
+  if (!requested.trackTeam && plan.actions.some((a) => a.actionId === 'team.enable')) {
+    problems.push('team.enable is not in the approved summary (team tracking was not requested). Remove it.');
+  }
+  return problems;
+}
+
+export function submitPlanTool(
+  onAccept: (plan: BuildPlan) => void,
+  requested?: Diagnosis['requested'],
+): Tool {
   return {
     name: 'submit_plan',
     description: 'Submit the ordered list of build actions.',
@@ -291,6 +347,10 @@ export function submitPlanTool(onAccept: (plan: BuildPlan) => void): Tool {
       }
       // Validate against the catalog here so the model can correct itself
       // in the same run rather than producing a plan we reject later.
+      if (requested) {
+        const extra = beyondRequest(parsed.data, requested);
+        if (extra.length) return { accepted: false, problems: extra };
+      }
       const check = previewPlan(parsed.data);
       if (!check.ok) return { accepted: false, problems: check.errors };
       onAccept(parsed.data);
@@ -348,7 +408,7 @@ export async function planBuild(db: OrgDb, diagnosis: Diagnosis): Promise<PlanRe
           scenarioBrief(diagnosis),
       },
     ],
-    tools: [submitPlanTool((plan) => (submitted = plan))],
+    tools: [submitPlanTool((plan) => (submitted = plan), diagnosis.requested)],
   });
 
   if (!submitted) {

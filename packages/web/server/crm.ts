@@ -507,8 +507,10 @@ async function fireStageTriggers(
  * than moved — so "start the follow-up when someone lands in New Lead" never
  * fired for anybody, and a lead typed in by hand started nothing at all.
  *
- * When no first-stage trigger exists, the one sequence nothing else starts is
- * the new-lead follow-up (the plan checks allow exactly one). This replaces
+ * When no first-stage trigger exists, the sequences nothing else starts are
+ * the new-lead follow-up — an SMS and an email for the same new lead is an
+ * ordinary request. A sequence with a trigger of its own (a birthday, a
+ * no-show) is never started this way. This replaces
  * the form's old rule — "the first active sequence" — which with several
  * sequences could put a brand-new enquiry into a birthday message.
  */
@@ -521,10 +523,8 @@ async function startNewLead(db: OrgDb, firstStage: string, contactId: string): P
     db.selectMany<{ sequence_id: string }>('triggers', {}),
   ]);
   const unstarted = sequences.filter((s) => !triggers.some((t) => t.sequence_id === s.id));
-  if (unstarted.length !== 1) return [];
-
-  await startSequence(db, unstarted[0]!.id, contactId);
-  return [unstarted[0]!.name];
+  for (const s of unstarted) await startSequence(db, s.id, contactId);
+  return unstarted.map((s) => s.name);
 }
 
 /**

@@ -11,15 +11,17 @@ import { api, type Identity } from '../api.js';
  */
 export function Auth({
   reason,
+  initialMode = 'signup',
   onDone,
   onCancel,
 }: {
   /** Why they are being asked, in a sentence. */
   reason: string;
+  initialMode?: 'signup' | 'signin';
   onDone(identity: Identity): void;
   onCancel(): void;
 }) {
-  const [mode, setMode] = useState<'signup' | 'signin'>('signup');
+  const [mode, setMode] = useState<'signup' | 'signin'>(initialMode);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [business, setBusiness] = useState('');
@@ -47,7 +49,7 @@ export function Auth({
     <div className="page">
       <div className="wrap auth">
         <form className="card" onSubmit={submit}>
-          <h2>{mode === 'signup' ? 'Create your account' : 'Sign in'}</h2>
+          <h2>{mode === 'signup' ? 'Create your account' : 'Log in'}</h2>
           <p className="sub">{reason}</p>
 
           <div className="authtabs" role="tablist">
@@ -112,7 +114,7 @@ export function Auth({
 
           <div className="actions">
             <button className="btn" type="submit" disabled={busy}>
-              {busy ? 'One moment…' : mode === 'signup' ? 'Create account' : 'Sign in'}
+              {busy ? 'One moment…' : mode === 'signup' ? 'Create account' : 'Log in'}
             </button>
             <span className="spacer" />
             <button className="btn plain" type="button" onClick={onCancel} disabled={busy}>
