@@ -16,6 +16,7 @@ import {
   withCore,
   VERBATIM_FIELDS,
 } from '@monabright/shared';
+import { templateById, templateFor } from '@monabright/blocks';
 import type { OrgDb } from '@monabright/db';
 import { coachKnowledgePrompt, guardrail, lookup } from '@monabright/knowledge';
 import { runAgent, type Tool } from './run.js';
@@ -1117,7 +1118,7 @@ export async function judge(
           // one of them could never be started, and the owner cannot tell
           // them apart on their own screen. Named apart here, in code: sending
           // it back cost a whole second Sonnet call, ~10 s of a summary turn.
-          parsed.data.requested.sequences = distinctNames(parsed.data.requested.sequences);
+          parsed.data.requested.sequences = distinctNames(parsed.data.requested.sequences).map(withTemplateLength);
 
           const declined = new Set(parsed.data.declinedByOwner);
           const missed = unaddressedPains(parsed.data.painPoints, parsed.data.requested).filter(
@@ -1239,4 +1240,16 @@ export function distinctNames<T extends { name: string; channel?: string }>(sequ
     taken.add(key(candidate));
     return candidate === s.name ? s : { ...s, name: candidate };
   });
+}
+
+/**
+ * The step count the summary shows, taken from the template that will be
+ * built. The judgement guessed "6 steps" for a follow-up whose tested
+ * template has five, and the owner approved a number the build could not
+ * keep.
+ */
+function withTemplateLength<T extends { name: string; channel: 'sms' | 'email'; stepCount: number }>(s: T): T {
+  const id = templateFor(s.name, s.channel);
+  const steps = id ? templateById(id)?.[s.channel] : undefined;
+  return steps ? { ...s, stepCount: steps.length } : s;
 }

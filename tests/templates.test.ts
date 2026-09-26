@@ -111,10 +111,10 @@ describe('the Builder composes from the library', () => {
     expect(dash.metrics).toContain('policies_issued');
   });
 
-  it('an unknown template is sent back with the list', async () => {
+  it('an unknown template, on a follow-up whose name points nowhere, is sent back with the list', async () => {
     const { submitPlanTool } = await import('../packages/agents/src/builder.js');
     const out = (await submitPlanTool(() => {}, requested).run({
-      actions: [{ actionId: 'sequence.create', input: { name: 'New lead follow-up', channel: 'sms', template: 'made_up' } }],
+      actions: [{ actionId: 'sequence.create', input: { name: 'Holiday card', channel: 'sms', template: 'made_up' } }],
     })) as { accepted: boolean; problems: string[] };
     expect(out.accepted).toBe(false);
     expect(out.problems[0]).toMatch(/new_lead/);
@@ -134,5 +134,33 @@ describe('owner alerts have somewhere to go', () => {
     });
     const notify = accepted.actions.find((a: any) => a.actionId === 'notify.enable');
     expect(notify?.input.phone).toBe('201-555-0177');
+  });
+});
+
+describe('a follow-up is built from the template its name points to', () => {
+  it('the names a judgement writes find their template', async () => {
+    const { templateFor } = await import('../packages/blocks/src/templates.js');
+    expect(templateFor('New Lead Follow-Up (Text)', 'sms')).toBe('new_lead');
+    expect(templateFor('New Lead Follow-Up (Email)', 'email')).toBe('new_lead');
+    expect(templateFor('No-Show Recovery', 'sms')).toBe('no_show');
+    expect(templateFor('Post-Issue Check-In', 'sms')).toBe('new_client');
+    expect(templateFor('Referral Follow-Up', 'sms')).toBe('warm_referral');
+    expect(templateFor('Holiday card', 'sms')).toBeNull();
+  });
+
+  it('steps the Builder wrote itself give way to the tested template', async () => {
+    const { submitPlanTool } = await import('../packages/agents/src/builder.js');
+    const requested = { pipelines: [], sequences: [{ name: 'No-Show Recovery', channel: 'sms' as const, stepCount: 3 }], forms: [], dashboards: [], modules: [], trackTeam: false, customFields: [] };
+    let accepted: any = null;
+    const out = (await submitPlanTool((p) => (accepted = p), requested, 'Reed Financial Group LLC', [], 'Marcus Reed', '713-555-0148').run({
+      actions: [
+        { actionId: 'consent.enable', input: {} },
+        { actionId: 'sequence.create', input: { name: 'No-Show Recovery', channel: 'sms', template: 'custom', steps: [{ body: 'hi' }] } },
+      ],
+    })) as { accepted: boolean };
+    expect(out.accepted).toBe(true);
+    const seq = accepted.actions.find((a: any) => a.actionId === 'sequence.create').input;
+    expect(seq.steps[0].body).toMatch(/Marcus/);
+    expect(seq.steps.every((s: any) => typeof s.waitHours === 'number')).toBe(true);
   });
 });

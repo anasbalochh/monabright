@@ -6,6 +6,7 @@ import {
   previewPlan,
   SEQUENCE_TEMPLATES,
   speakableBusiness,
+  templateFor,
   withCompliantWording,
 } from '@monabright/blocks';
 import type { OrgDb } from '@monabright/db';
@@ -96,7 +97,9 @@ owner in plain English, and then applies it.
    else — no steps. Code writes the steps from a tested template, with the
    owner's name and business filled in. Pick the template whose "use when"
    fits what that sequence is for. Only when no template fits at all, write
-   the steps yourself and pass template: "custom"; that is rare.
+   the steps yourself and pass template: "custom"; that is rare. The number
+   of messages is the template's — never write your own to match a count.
+   consent.enable takes {}: code writes the wording.
 
 4. consent.enable comes before anything that sends. Ordering is handled for
    you, but include it whenever you create a sequence or a form.
@@ -505,38 +508,45 @@ export function submitPlanTool(
           };
         }
         if (a?.actionId === 'sequence.create') {
-          const seq = (a.input ?? {}) as { template?: string; channel?: 'sms' | 'email'; steps?: unknown };
+          const seq = (a.input ?? {}) as { name?: string; template?: string; channel?: 'sms' | 'email'; steps?: unknown };
+          const channel = seq.channel ?? 'sms';
           /**
-           * A template, or an explicit 'custom'. Without this the Builder matched
-           * the summary's step count and wrote its own six messages anyway —
-           * the wording the library exists to replace. Measured: 1,300+ output
-           * tokens a plan when it did, a fraction when it did not.
+           * The template: the one named, or the one the sequence's own name
+           * points to. The second is what keeps a plan fast — seen: the
+           * Builder matched the summary's step count, wrote four sequences
+           * by hand, every step was refused, and the plan took 42 s. The
+           * tested wording wins over hand-written wording whenever the name
+           * says what the sequence is for.
            */
-          if (!seq.template) {
+          const named = seq.template && seq.template !== 'custom' ? seq.template : null;
+          const id = (named && expandTemplate(named, channel, { owner: '', business: '' }) ? named : null) ??
+            templateFor(seq.name ?? '', channel);
+          if (id) {
+            const steps = expandTemplate(id, channel, {
+              owner: ownerName.split(/\s+/)[0] || speakableBusiness(businessName),
+              business: speakableBusiness(businessName),
+            })!;
+            const { template: _t, ...rest } = seq;
+            a.input = { ...rest, steps };
+          } else if (named) {
             return {
               accepted: false,
               problems: [
-                `sequence.create "${(seq as { name?: string }).name ?? ''}": pass template (one of ${SEQUENCE_TEMPLATES.map((t) => t.id).join(', ')}) instead of steps. ` +
-                  'The step count in the summary is a guide, not a requirement. Only if no template fits at all, pass template: "custom" with your own steps.',
+                `sequence.create: template "${named}" has no ${channel} version, or does not exist. ` +
+                  `Templates: ${SEQUENCE_TEMPLATES.map((t) => t.id).join(', ')}.`,
               ],
             };
-          }
-          if (seq.template !== 'custom') {
-            const steps = expandTemplate(seq.template, seq.channel ?? 'sms', {
-              owner: ownerName.split(/\s+/)[0] || speakableBusiness(businessName),
-              business: speakableBusiness(businessName),
-            });
-            if (!steps) {
-              return {
-                accepted: false,
-                problems: [
-                  `sequence.create: template "${seq.template}" has no ${seq.channel ?? 'sms'} version, or does not exist. ` +
-                    `Templates: ${SEQUENCE_TEMPLATES.map((t) => t.id).join(', ')}.`,
-                ],
-              };
-            }
+          } else if (seq.template !== 'custom') {
+            return {
+              accepted: false,
+              problems: [
+                `sequence.create "${seq.name ?? ''}": pass template (one of ${SEQUENCE_TEMPLATES.map((t) => t.id).join(', ')}) instead of steps. ` +
+                  'Only if no template fits at all, pass template: "custom" with your own steps.',
+              ],
+            };
+          } else {
             const { template: _t, ...rest } = seq;
-            a.input = { ...rest, steps };
+            a.input = rest;
           }
         }
       }

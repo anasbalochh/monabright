@@ -391,7 +391,11 @@ export function Results({
           {(d.painPoints ?? []).length > 0 && (
             <div className="callout" style={{ marginTop: 4 }}>
               <strong>What Sage thinks is costing you most</strong>
-              {(d.painPoints as any[]).map((p) => p.area).join('. ')}.
+              {/* In the owner's words, not the vocabulary's: "lead_followup" was shown as it is stored. */}
+              {(d.painPoints as any[])
+                .map((p) => session.remedies.find((r) => r.area === p.area)?.problem ?? String(p.area).replace(/_/g, ' '))
+                .join(' · ')}
+              .
             </div>
           )}
         </div>

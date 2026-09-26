@@ -203,3 +203,31 @@ export function expandTemplate(
     ...(step.subject ? { subject: fill(step.subject) } : {}),
   }));
 }
+
+/**
+ * The template a follow-up's name points to, when it points to one.
+ *
+ * The judgement names follow-ups in the owner's words — "New Lead Follow-Up
+ * (Text)", "Post-Issue Check-In", "No-Show Recovery" — and those names say
+ * what they are for. Matched in code so the tested wording is used even when
+ * the Builder decides to write its own: seen in production, it wrote four
+ * sequences by hand "because the requested step counts exceed template
+ * defaults", every step was refused, and the plan took 42 s.
+ */
+const BY_NAME: [RegExp, string][] = [
+  [/no[\s-]?show|missed (appointment|meeting)/i, 'no_show'],
+  [/thinking|think it over|undecided|quoted|quote follow/i, 'thinking_it_over'],
+  [/referr|warm/i, 'warm_referral'],
+  [/recruit|onboard|licens/i, 'recruit_onboarding'],
+  [/birthday/i, 'birthday'],
+  [/annual|anniversary|review/i, 'annual_review'],
+  [/new client|post[\s-]?issue|issued|welcome|check[\s-]?in|policy delivered|retention|lapse/i, 'new_client'],
+  [/new lead|lead follow|speed to lead|cold lead|bought lead|internet lead|facebook|web lead|follow[\s-]?up/i, 'new_lead'],
+];
+
+export function templateFor(name: string, channel: 'sms' | 'email'): string | null {
+  for (const [pattern, id] of BY_NAME) {
+    if (pattern.test(name) && templateById(id)?.[channel]) return id;
+  }
+  return null;
+}
