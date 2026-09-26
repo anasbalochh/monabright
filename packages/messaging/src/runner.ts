@@ -222,7 +222,7 @@ async function runOne(
         contactId: enrollment.contact_id,
         to,
         body: renderForContact(step.body, contact),
-        ...(step.channel === 'email' && step.subject ? { subject: step.subject } : {}),
+        ...(step.channel === 'email' && step.subject ? { subject: renderForContact(step.subject, contact) } : {}),
         kind: 'marketing',
         idempotencyKey,
       },

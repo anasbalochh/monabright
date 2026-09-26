@@ -353,7 +353,7 @@ describe('the build is the summary the owner approved, nothing more', () => {
   it('checked where the plan is submitted, so the Builder fixes it in the same run', async () => {
     const { submitPlanTool } = await import('../packages/agents/src/builder.js');
     const out = (await submitPlanTool(() => {}, requested).run({
-      actions: [{ actionId: 'sequence.create', input: { name: 'No Show Recovery' } }],
+      actions: [{ actionId: 'sequence.create', input: { name: 'No Show Recovery', channel: 'sms', template: 'no_show' } }],
     })) as { accepted: boolean; problems: string[] };
     expect(out.accepted).toBe(false);
     expect(out.problems.join(' ')).toMatch(/not in the approved summary/);
@@ -536,5 +536,71 @@ describe('the dashboard measures what the owner is aiming at', () => {
     };
     const out = previewPlan(plan as never);
     expect(out.errors?.join(' ') ?? '').not.toMatch(/deadline/);
+  });
+});
+
+describe('the Coach answers in one round trip', () => {
+  /** A model that speaks and takes notes in the same message. */
+  function speaksAndRecords(calls: { n: number }) {
+    return async (req: { model: string }) => {
+      calls.n++;
+      return {
+        id: `m${calls.n}`,
+        type: 'message',
+        role: 'assistant',
+        model: req.model,
+        content: [
+          { type: 'text', text: 'Which states are you licensed in?' },
+          { type: 'tool_use', id: `c${calls.n}`, name: 'update_diagnosis', input: {} },
+        ],
+        stop_reason: 'tool_use',
+        stop_sequence: null,
+        usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      } as never;
+    };
+  }
+  const base = (db: OrgDb, calls: { n: number }, recordOnlyTools?: string[]) => ({
+    db,
+    task: 'coach.converse' as const,
+    agent: 'coach',
+    system: 'test',
+    maxTurns: 4,
+    messages: [{ role: 'user' as const, content: 'hi' }],
+    create: speaksAndRecords(calls) as never,
+    ...(recordOnlyTools ? { recordOnlyTools } : {}),
+    tools: [{ name: 'update_diagnosis', description: 'x', input_schema: { type: 'object' as const }, run: async () => ({ ok: true }) }],
+  });
+
+  it('a reply that only took notes ends the turn — measured at half of every 4–5 s turn', async () => {
+    const { db } = stubDb();
+    const calls = { n: 0 };
+    const out = await runAgent(base(db, calls, ['update_diagnosis']));
+    expect(calls.n).toBe(1);
+    expect(out.text).toBe('Which states are you licensed in?');
+  });
+
+  it('without it, the notes go back for a second call as before', async () => {
+    const { db } = stubDb();
+    const calls = { n: 0 };
+    await runAgent(base(db, calls));
+    expect(calls.n).toBeGreaterThan(1);
+  });
+});
+
+describe('the summary is said from the judgement, not by a third call', () => {
+  it('in the owner\'s own terms, with the way to check it', async () => {
+    const { DiagnosisDraft, summaryReply } = await import('../packages/agents/src/coach.js');
+    const draft = new DiagnosisDraft();
+    draft.merge({ recommendation: { headline: 'Put a follow-up behind every lead.', rationale: 'They sit after one call.', expectedOutcome: 'More of them answered.' } } as never);
+    const text = summaryReply(draft);
+    expect(text).toMatch(/Here's what I'd build for you/);
+    expect(text).toMatch(/Put a follow-up behind every lead/);
+    expect(text).toMatch(/Review my summary/);
+    expect(summaryReply(draft, 'voice')).not.toMatch(/\*\*/);
+  });
+
+  it('and nothing when there is no judgement yet', async () => {
+    const { DiagnosisDraft, summaryReply } = await import('../packages/agents/src/coach.js');
+    expect(summaryReply(new DiagnosisDraft())).toBe('');
   });
 });

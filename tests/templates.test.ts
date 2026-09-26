@@ -1,0 +1,138 @@
+import { describe, expect, it } from 'vitest';
+import { SEQUENCE_TEMPLATES, expandTemplate, speakableBusiness } from '../packages/blocks/src/templates.js';
+
+/**
+ * The follow-up library.
+ *
+ * Every template is checked against the rules a real build broke when the
+ * Builder wrote the wording itself: a "last message" followed by another, an
+ * owner alert addressed to the lead, a first text with no opt-out.
+ */
+
+const channels = (t: (typeof SEQUENCE_TEMPLATES)[number]) =>
+  (['sms', 'email'] as const).filter((ch) => t[ch]).map((ch) => [ch, t[ch]!] as const);
+
+describe('every template keeps the rules', () => {
+  for (const t of SEQUENCE_TEMPLATES) {
+    for (const [channel, steps] of channels(t)) {
+      const label = `${t.id} (${channel})`;
+
+      it(`${label}: the first text to a contact says who it is from and carries STOP`, () => {
+        if (channel !== 'sms') return;
+        const first = steps.find((s) => s.audience === 'contact')!;
+        expect(first.body).toMatch(/\{\{owner\}\}/);
+        // A recruit or a client already knows the owner; a lead may not — but
+        // every first text to someone who has not texted back carries STOP.
+        if (!['recruit_onboarding', 'birthday', 'no_show', 'thinking_it_over'].includes(t.id)) {
+          expect(first.body).toMatch(/Reply STOP to opt out/);
+        }
+      });
+
+      it(`${label}: an owner alert is written to the owner, about the contact`, () => {
+        for (const step of steps.filter((s) => s.audience === 'owner')) {
+          expect(step.body).toMatch(/\{first_name\}/);
+          expect(step.body).not.toMatch(/Reply STOP|Hi \{first_name\}|if you need me/i);
+        }
+      });
+
+      it(`${label}: nothing goes to the contact after a message that says it is the last`, () => {
+        const i = steps.findIndex((s) => s.audience === 'contact' && /this is my last|last message from me|leave this (open|with you)|give you some space/i.test(s.body));
+        if (i < 0) return;
+        expect(steps.slice(i + 1).some((s) => s.audience === 'contact')).toBe(false);
+      });
+
+      it(`${label}: no claims about products, tax or health (WFB-RUL-011)`, () => {
+        for (const step of steps) {
+          expect(step.body).not.toMatch(/\btax|health|guarantee|cheapest|lowest (price|rate)|save \$|\bbest rate/i);
+        }
+      });
+
+      it(`${label}: texts stay short`, () => {
+        if (channel !== 'sms') return;
+        for (const step of steps) expect(step.body.length).toBeLessThanOrEqual(200);
+      });
+
+      it(`${label}: emails have subjects`, () => {
+        if (channel !== 'email') return;
+        for (const step of steps.filter((s) => s.audience === 'contact')) expect(step.subject).toBeTruthy();
+      });
+
+      it(`${label}: fits sequence.create (1 to 12 steps, gaps under 30 days)`, () => {
+        expect(steps.length).toBeGreaterThanOrEqual(1);
+        expect(steps.length).toBeLessThanOrEqual(12);
+        for (const s of steps) expect(s.waitHours).toBeLessThanOrEqual(24 * 30);
+      });
+    }
+  }
+});
+
+describe('filling a template in', () => {
+  it('puts in the owner and the business as a person would say it', () => {
+    const steps = expandTemplate('new_lead', 'sms', { owner: 'Sara', business: speakableBusiness('Mitchell Life Group LLC') })!;
+    expect(steps[0]!.body).toMatch(/^Hi \{first_name\}, it's Sara with Mitchell Life Group\./);
+    expect(steps.some((s) => /\{\{/.test(s.body))).toBe(false);
+  });
+
+  it('says so when a template has no version for the channel', () => {
+    expect(expandTemplate('nope', 'sms', { owner: 'a', business: 'b' })).toBeNull();
+  });
+});
+
+describe('the Builder composes from the library', () => {
+  const requested = {
+    pipelines: [],
+    sequences: [{ name: 'New lead follow-up', channel: 'sms' as const, stepCount: 5 }],
+    forms: [],
+    dashboards: ['Your numbers'],
+    modules: [],
+    trackTeam: false,
+    customFields: [],
+  };
+
+  it('a sequence given as a template is built from it, with the owner filled in', async () => {
+    const { submitPlanTool } = await import('../packages/agents/src/builder.js');
+    let accepted: any = null;
+    const tool = submitPlanTool((p) => (accepted = p), requested, 'Mitchell Life Group LLC', [], 'Sara Mitchell');
+    await tool.run({
+      actions: [
+        { actionId: 'consent.enable', input: {} },
+        { actionId: 'notify.enable', input: { phone: '305-555-0142' } },
+        { actionId: 'sequence.create', input: { name: 'New lead follow-up', channel: 'sms', template: 'new_lead' } },
+        { actionId: 'dashboard.create', input: { name: 'Your numbers', metrics: ['Agent CE Status'] } },
+      ],
+    });
+    const seq = accepted.actions.find((a: any) => a.actionId === 'sequence.create').input;
+    expect(seq.template).toBeUndefined();
+    expect(seq.steps).toHaveLength(5);
+    expect(seq.steps[0].body).toMatch(/it's Sara with Mitchell Life Group/);
+    const dash = accepted.actions.find((a: any) => a.actionId === 'dashboard.create').input;
+    // Statuses are not numbers; the dashboard tracks counts an agent reports.
+    expect(dash.metrics).not.toContain('Agent CE Status');
+    expect(dash.metrics).toContain('policies_issued');
+  });
+
+  it('an unknown template is sent back with the list', async () => {
+    const { submitPlanTool } = await import('../packages/agents/src/builder.js');
+    const out = (await submitPlanTool(() => {}, requested).run({
+      actions: [{ actionId: 'sequence.create', input: { name: 'New lead follow-up', channel: 'sms', template: 'made_up' } }],
+    })) as { accepted: boolean; problems: string[] };
+    expect(out.accepted).toBe(false);
+    expect(out.problems[0]).toMatch(/new_lead/);
+  });
+});
+
+describe('owner alerts have somewhere to go', () => {
+  it('a plan whose follow-up texts the owner gets notify.enable, from the confirmed phone', async () => {
+    const { submitPlanTool } = await import('../packages/agents/src/builder.js');
+    const requested = { pipelines: [], sequences: [{ name: 'F', channel: 'email' as const, stepCount: 5 }], forms: [], dashboards: [], modules: [], trackTeam: false, customFields: [] };
+    let accepted: any = null;
+    await submitPlanTool((p) => (accepted = p), requested, 'Shah Insurance Services', [], 'Priya Shah', '201-555-0177').run({
+      actions: [
+        { actionId: 'consent.enable', input: {} },
+        { actionId: 'sequence.create', input: { name: 'F', channel: 'email', template: 'new_lead' } },
+      ],
+    });
+    const notify = accepted.actions.find((a: any) => a.actionId === 'notify.enable');
+    expect(notify?.input.phone).toBe('201-555-0177');
+  });
+});

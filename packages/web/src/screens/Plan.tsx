@@ -50,6 +50,30 @@ export function Plan({
               </li>
             ))}
           </ol>
+          {(session.planMessages ?? []).length > 0 && (
+            <div className="messages">
+              <h3>The messages</h3>
+              <p className="sub">Exactly what will be sent, and when. {'{first_name}'} becomes each person's name.</p>
+              {session.planMessages!.map((seq) => (
+                <details key={seq.name} className="msgseq">
+                  <summary>
+                    <strong>{seq.name}</strong> · {seq.channel === 'sms' ? 'text' : 'email'} · {seq.steps.length} messages
+                  </summary>
+                  <ol className="msglist">
+                    {seq.steps.map((s, i) => (
+                      <li key={i} className={s.audience === 'owner' ? 'to-owner' : ''}>
+                        <span className="msgwhen">
+                          {s.day === 0 ? 'Right away' : `Day ${s.day}`} · {s.audience === 'owner' ? 'to your phone' : 'to the lead'}
+                        </span>
+                        {s.subject && <span className="msgsubject">{s.subject}</span>}
+                        <span className="msgbody">{s.body}</span>
+                      </li>
+                    ))}
+                  </ol>
+                </details>
+              ))}
+            </div>
+          )}
           {session.approved?.business?.entityType === 'sole_proprietor' && (
             <div className="callout" style={{ marginTop: 18 }}>
               <strong>Sized to your sending limit</strong>

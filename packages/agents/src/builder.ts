@@ -1,6 +1,13 @@
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import { BuildPlan, MAX_PLAN_ACTIONS, type Diagnosis } from '@monabright/shared';
-import { catalog, previewPlan, withCompliantWording } from '@monabright/blocks';
+import {
+  catalog,
+  expandTemplate,
+  previewPlan,
+  SEQUENCE_TEMPLATES,
+  speakableBusiness,
+  withCompliantWording,
+} from '@monabright/blocks';
 import type { OrgDb } from '@monabright/db';
 import { builderKnowledgePrompt, planForShape, type BusinessShape } from '@monabright/knowledge';
 import { runAgent, type Tool } from './run.js';
@@ -29,7 +36,25 @@ import { runAgent, type Tool } from './run.js';
  * cached — against roughly 1,500 output tokens and a full model call for every
  * rejection it prevents.
  */
-function inputShape(action: { input: unknown }): string {
+function inputShape(action: { id?: string; input: unknown }): string {
+  /**
+   * sequence.create as the Builder should write it: a template, not steps.
+   * Shown the executor's own schema — steps required, no template field — it
+   * wrote steps every time and was sent back, a whole extra model call.
+   */
+  if (action.id === 'sequence.create') {
+    return JSON.stringify({
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Exactly as the approved summary names it.' },
+        channel: { type: 'string', enum: ['sms', 'email'] },
+        template: { type: 'string', enum: [...SEQUENCE_TEMPLATES.map((t) => t.id), 'custom'] },
+        expectedContactsPerDay: { type: 'integer', minimum: 1 },
+        steps: { type: 'array', description: 'Only with template "custom". Otherwise leave out: code writes the steps.' },
+      },
+      required: ['name', 'channel', 'template'],
+    });
+  }
   const schema = zodToJsonSchema(action.input as never, {
     target: 'openApi3',
     $refStrategy: 'none',
@@ -63,9 +88,15 @@ owner in plain English, and then applies it.
 2. Do not act on a field whose confidence is "assumed" or "missing" where
    getting it wrong would matter. Leave it out; the owner is asked directly.
 
-3. Sequences are sized to what the sender may legally send. A sole proprietor
-   is capped at roughly 3,000 message segments a day. Shorter messages and
-   fewer steps are better than a plan that gets refused.
+0. Be quick. Call submit_plan straight away, with at most three short lines
+   of reasoning before it. The owner is watching a spinner.
+
+3. Follow-up wording comes from the template library below, not from you.
+   For every sequence.create pass { name, channel, template } and nothing
+   else — no steps. Code writes the steps from a tested template, with the
+   owner's name and business filled in. Pick the template whose "use when"
+   fits what that sequence is for. Only when no template fits at all, write
+   the steps yourself and pass template: "custom"; that is rare.
 
 4. consent.enable comes before anything that sends. Ordering is handled for
    you, but include it whenever you create a sequence or a form.
@@ -141,6 +172,12 @@ owner in plain English, and then applies it.
     and only say so if the diagnosis tells you the whole list is clients.
     Groups are for the calendar sends; a trigger that fires off one person's
     date is already about that person, and naming a group there is refused.
+
+# Follow-up templates
+
+${SEQUENCE_TEMPLATES.map(
+  (t) => `- ${t.id}: ${t.useWhen} Channels: ${[t.sms && 'sms', t.email && 'email'].filter(Boolean).join(', ')}.`,
+).join('\n')}
 
 # Catalog
 
@@ -385,11 +422,28 @@ export function withOwnerTargets(
   return { ...input, metrics, targets: merged };
 }
 
+/**
+ * What a dashboard tracks, decided in code.
+ *
+ * The Builder chose "Agent CE Status" and "Team Active Status" as numbers to
+ * record — statuses, not counts, so nothing could ever be worked out from
+ * them. These are the numbers a life insurance agent or team leader actually
+ * reports, plus whatever the owner is aiming at.
+ */
+export function dashboardMetrics(targetKeys: string[], team: boolean): string[] {
+  const base = team
+    ? ['team_premium', 'policies_issued', 'appointments_set', 'active_agents', 'new_recruits', 'chargebacks']
+    : ['new_leads', 'appointments_set', 'applications_submitted', 'policies_issued', 'premium_written'];
+  return [...new Set([...targetKeys, ...base])].slice(0, 12);
+}
+
 export function submitPlanTool(
   onAccept: (plan: BuildPlan) => void,
   requested?: Diagnosis['requested'],
   businessName = '',
   targets: Diagnosis['goals']['targets'] = [],
+  ownerName = '',
+  ownerPhone = '',
 ): Tool {
   return {
     name: 'submit_plan',
@@ -438,8 +492,72 @@ export function submitPlanTool(
         if (a?.actionId === 'consent.enable') {
           a.input = withCompliantWording((a.input ?? {}) as never, businessName);
         }
-        if (a?.actionId === 'dashboard.create' && targets.length) {
-          a.input = withOwnerTargets((a.input ?? {}) as DashboardInput, targets);
+        if (a?.actionId === 'dashboard.create') {
+          const withTargets = targets.length
+            ? withOwnerTargets((a.input ?? {}) as DashboardInput, targets)
+            : ((a.input ?? {}) as DashboardInput);
+          a.input = {
+            ...withTargets,
+            metrics: dashboardMetrics(
+              (withTargets.targets ?? []).map((t) => t.key),
+              Boolean(requested?.trackTeam),
+            ),
+          };
+        }
+        if (a?.actionId === 'sequence.create') {
+          const seq = (a.input ?? {}) as { template?: string; channel?: 'sms' | 'email'; steps?: unknown };
+          /**
+           * A template, or an explicit 'custom'. Without this the Builder matched
+           * the summary's step count and wrote its own six messages anyway —
+           * the wording the library exists to replace. Measured: 1,300+ output
+           * tokens a plan when it did, a fraction when it did not.
+           */
+          if (!seq.template) {
+            return {
+              accepted: false,
+              problems: [
+                `sequence.create "${(seq as { name?: string }).name ?? ''}": pass template (one of ${SEQUENCE_TEMPLATES.map((t) => t.id).join(', ')}) instead of steps. ` +
+                  'The step count in the summary is a guide, not a requirement. Only if no template fits at all, pass template: "custom" with your own steps.',
+              ],
+            };
+          }
+          if (seq.template !== 'custom') {
+            const steps = expandTemplate(seq.template, seq.channel ?? 'sms', {
+              owner: ownerName.split(/\s+/)[0] || speakableBusiness(businessName),
+              business: speakableBusiness(businessName),
+            });
+            if (!steps) {
+              return {
+                accepted: false,
+                problems: [
+                  `sequence.create: template "${seq.template}" has no ${seq.channel ?? 'sms'} version, or does not exist. ` +
+                    `Templates: ${SEQUENCE_TEMPLATES.map((t) => t.id).join(', ')}.`,
+                ],
+              };
+            }
+            const { template: _t, ...rest } = seq;
+            a.input = { ...rest, steps };
+          }
+        }
+      }
+      /**
+       * Alerts to the owner need somewhere to go.
+       *
+       * The templates end with a text to the owner ("call them today"), and
+       * without notify.enable in the plan there are no notification settings,
+       * so every one of those alerts is silently dropped. Seen in a plan the
+       * Builder made from templates. Added here, from the phone the owner
+       * confirmed in the summary.
+       */
+      {
+        const actions = (input as { actions?: { actionId?: string; input?: unknown }[] })?.actions ?? [];
+        const alerts = actions.some(
+          (a) =>
+            a?.actionId === 'sequence.create' &&
+            ((a.input as { steps?: { audience?: string }[] })?.steps ?? []).some((s) => s.audience === 'owner'),
+        );
+        if (alerts && ownerPhone && !actions.some((a) => a?.actionId === 'notify.enable')) {
+          actions.push({ actionId: 'notify.enable', input: { phone: ownerPhone } });
         }
       }
       const parsed = BuildPlan.safeParse(input);
@@ -515,6 +633,8 @@ export async function planBuild(db: OrgDb, diagnosis: Diagnosis): Promise<PlanRe
         diagnosis.requested,
         diagnosis.business.legalName,
         diagnosis.goals?.targets ?? [],
+        diagnosis.business.contactName ?? '',
+        diagnosis.business.phone ?? '',
       ),
     ],
   });

@@ -121,6 +121,17 @@ export interface RunOptions {
    */
   mustCallTool?: boolean;
   /**
+   * Tools that only record. When a response already says something to the
+   * person and every tool it calls is one of these, the run ends with that
+   * text once the tools have run — there is nothing the tool results could
+   * change about what was said.
+   *
+   * The Coach wrote its notes, waited for "ok", and only then wrote its
+   * reply: two model round trips per turn, the second one to learn nothing.
+   * Measured at 4–5 s per turn with half of it spent on that second call.
+   */
+  recordOnlyTools?: string[];
+  /**
    * How hard the model should think before answering.
    *
    * Not a tuning knob — it is the difference between an answer and nothing.
@@ -445,6 +456,23 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
         const cost = costUsd(model, usage);
         await finish(opts.db, runId, messages, usage, cost, started, 'ok');
         return { runId, text: '', messages, costUsd: cost };
+      }
+
+      // Already said what it had to say, and only took notes: done. See
+      // recordOnlyTools.
+      const said = res.content
+        .filter((b): b is Anthropic.TextBlock => b.type === 'text')
+        .map((b) => b.text)
+        .join('')
+        .trim();
+      const onlyRecorded =
+        opts.recordOnlyTools?.length &&
+        calls.every((c) => opts.recordOnlyTools!.includes(c.name)) &&
+        !results.some((r) => r.is_error);
+      if (onlyRecorded && said.length >= 12) {
+        const cost = costUsd(model, usage);
+        await finish(opts.db, runId, messages, usage, cost, started, 'ok');
+        return { runId, text: said, messages, costUsd: cost };
       }
     }
 

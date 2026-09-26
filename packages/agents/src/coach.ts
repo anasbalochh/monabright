@@ -99,9 +99,11 @@ and leading with it makes the whole conversation feel like a form.
 
 # Rules you do not break
 
-1. Record before you ask. If their answer contained anything at all — a name,
-   a number, a carrier, an offhand remark about what is not working — call
-   update_diagnosis with it in the SAME turn, then ask your next question.
+1. Record while you ask. If their answer contained anything at all — a name,
+   a number, a carrier, an offhand remark about what is not working — write
+   your reply to them first, and call update_diagnosis in that SAME message.
+   One message: the words they will read, then the notes. Do not wait for the
+   notes to come back before speaking; they only ever come back "ok".
 
    One batched call per turn covering everything you just heard, not one per
    field. The failure this prevents is real and it is quiet: an agent opens
@@ -691,12 +693,44 @@ export function coachTools(draft: DiagnosisDraft, db?: OrgDb, ownerSaid: string[
 /** How many turns an interview may take before it has to stop asking. */
 const MAX_TURNS = 24;
 
+/**
+ * The summary, said to the owner, built from the judgement rather than
+ * written by a third model call.
+ *
+ * The summary turn was three calls in a row — the Coach, the judgement, then
+ * the Coach again to read the judgement back — 20 to 34 s. The last call only
+ * restated what the judgement had just decided, sometimes in the third person
+ * ("Here's what you're going to build for Marcus"). Now it is two, and the
+ * words are the judgement's own.
+ */
+export function summaryReply(draft: DiagnosisDraft, channel: 'text' | 'voice' = 'text'): string {
+  const r = (draft.get() as { recommendation?: { headline?: string; rationale?: string; expectedOutcome?: string } })
+    .recommendation;
+  if (!r?.headline) return '';
+  if (channel === 'voice') {
+    return `Here's what I'd build for you: ${r.headline} I've put the full summary on your screen, so you can check it and change anything before it's built.`;
+  }
+  return [
+    "Here's what I'd build for you:",
+    `**${r.headline}**`,
+    r.rationale ?? '',
+    r.expectedOutcome ?? '',
+    'Open **Review my summary** to check it. You can correct anything, or remove what you do not want, before it is built.',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
 export async function runCoachTurn(
   deps: CoachDeps,
   draft: DiagnosisDraft,
   history: { role: 'user' | 'assistant'; content: string }[],
 ) {
-  const result = await turn(deps, draft, history);
+  const raw = await turn(deps, draft, history);
+  // A turn that ended on complete_diagnosis carries no words of its own.
+  const composed = raw.text.trim() ? '' : summaryReply(draft, deps.channel ?? 'text');
+  const result = composed ? { ...raw, text: composed } : raw;
+  if (composed) return result;
 
   /**
    * One question asked twice is the owner's turn wasted.
@@ -785,6 +819,12 @@ async function turn(
       deps.db,
       history.filter((m) => m.role === 'user').map((m) => m.content).slice(-40),
     ),
+    // One round trip a turn instead of two — see recordOnlyTools in run.ts.
+    recordOnlyTools: ['update_diagnosis'],
+    // The summary is written from the judgement in code (summaryReply), so
+    // once it is in there is nothing left for another model call to do.
+    stopWhen: (tool, result) =>
+      tool === 'complete_diagnosis' && (result as { complete?: boolean } | null)?.complete === true,
   });
 }
 

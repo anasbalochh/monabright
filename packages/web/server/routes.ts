@@ -1057,6 +1057,27 @@ function view(session: Session) {
     remedies,
     approved: session.approved ?? null,
     plan: session.plan?.lines ?? null,
+    // The wording itself, so the owner approves the messages and not only a
+    // count of them (WFB-RUL-011: copy goes out with the owner's approval).
+    planMessages:
+      session.plan?.plan.actions
+        .filter((a) => a.actionId === 'sequence.create')
+        .map((a) => {
+          const input = a.input as {
+            name: string;
+            channel: 'sms' | 'email';
+            steps?: { waitHours: number; audience?: 'contact' | 'owner'; subject?: string; body: string }[];
+          };
+          let hours = 0;
+          return {
+            name: input.name,
+            channel: input.channel,
+            steps: (input.steps ?? []).map((s) => {
+              hours += s.waitHours;
+              return { day: Math.round((hours / 24) * 10) / 10, audience: s.audience ?? 'contact', subject: s.subject ?? null, body: s.body };
+            }),
+          };
+        }) ?? [],
     built: session.built ?? null,
     board: session.board ?? null,
     // The public URL for the form the build produced, so the owner can send
