@@ -459,12 +459,21 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
       }
 
       // Already said what it had to say, and only took notes: done. See
-      // recordOnlyTools.
-      const said = res.content
+      // recordOnlyTools. The words are the text of the response, or — when a
+      // model put the notes first and has not spoken yet — the "say" field of
+      // the notes themselves, which exists so that it never has to.
+      const text = res.content
         .filter((b): b is Anthropic.TextBlock => b.type === 'text')
         .map((b) => b.text)
         .join('')
         .trim();
+      const said =
+        text ||
+        calls
+          .map((c) => (c.input as { say?: unknown } | null)?.say)
+          .find((v): v is string => typeof v === 'string' && v.trim().length > 0)
+          ?.trim() ||
+        '';
       const onlyRecorded =
         opts.recordOnlyTools?.length &&
         calls.every((c) => opts.recordOnlyTools!.includes(c.name)) &&

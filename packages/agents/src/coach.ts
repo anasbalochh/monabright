@@ -100,10 +100,13 @@ and leading with it makes the whole conversation feel like a form.
 # Rules you do not break
 
 1. Record while you ask. If their answer contained anything at all — a name,
-   a number, a carrier, an offhand remark about what is not working — write
-   your reply to them first, and call update_diagnosis in that SAME message.
-   One message: the words they will read, then the notes. Do not wait for the
-   notes to come back before speaking; they only ever come back "ok".
+   a number, a carrier, an offhand remark about what is not working — call
+   update_diagnosis with ONLY what their last message added, and put your
+   reply to them in its "say" field. That one call is the whole turn: the
+   owner reads "say", and nothing comes back that you need to wait for.
+   What is already recorded stays recorded. Never send it again — the
+   briefing lists it, and resending it is the slowest thing you can do.
+   If there is nothing new to record, just write your reply.
 
    One batched call per turn covering everything you just heard, not one per
    field. The failure this prevents is real and it is quiet: an agent opens
@@ -389,9 +392,62 @@ export const updatePatchSchema = () => PatchSchema;
 /** The sections a patch may name. Used to make a rejection actionable. */
 const PATCH_SECTIONS = Object.keys(PatchSchema.shape).join(', ');
 
+/**
+ * JSON written as a string where the schema wants the thing itself.
+ *
+ * Seen in production on every turn of a conversation: painPoints sent as
+ * "[{\"area\": ...}]". It was refused each time, so the pain points were
+ * never recorded — and the Coach, told something was left out, resent the
+ * whole diagnosis every turn: ~800 output tokens, 7-8 s a call.
+ */
+function unstring(value: unknown): unknown {
+  if (typeof value === 'string') {
+    const t = value.trim();
+    if ((t.startsWith('[') && t.endsWith(']')) || (t.startsWith('{') && t.endsWith('}'))) {
+      try {
+        return unstring(JSON.parse(t));
+      } catch {
+        return value;
+      }
+    }
+    return value;
+  }
+  if (Array.isArray(value)) return value.map(unstring);
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, unstring(v)]));
+  }
+  return value;
+}
+
+/**
+ * A deadline that has already passed, moved to its next occurrence.
+ *
+ * "By December 31st", said in September 2026, was recorded as 2024-12-31 —
+ * the model's idea of the year, not the owner's. A target is always ahead of
+ * the person setting it, so a date behind today is the wrong year.
+ */
+export function upcoming(deadline: string, today = new Date()): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(deadline);
+  if (!m) return deadline;
+  const now = today.toISOString().slice(0, 10);
+  let year = Number(m[1]);
+  let iso = deadline.slice(0, 10);
+  for (let i = 0; i < 10 && iso < now; i++) {
+    year += 1;
+    iso = `${year}-${m[2]}-${m[3]}`;
+  }
+  return iso;
+}
+
 /** Words a model reaches for that mean a value the schema spells differently. */
 function normalise(input: unknown): unknown {
-  const patch = structuredClone(input) as Record<string, any>;
+  const patch = unstring(structuredClone(input)) as Record<string, any>;
+  const targets = patch?.goals?.targets;
+  if (Array.isArray(targets)) {
+    for (const t of targets) {
+      if (t && typeof t.deadline === 'string') t.deadline = upcoming(t.deadline);
+    }
+  }
   const channels = patch?.operations?.channels;
   if (Array.isArray(channels)) {
     patch.operations.channels = channels.map((c: unknown) =>
@@ -503,12 +559,15 @@ export function coachTools(draft: DiagnosisDraft, db?: OrgDb, ownerSaid: string[
     {
       name: 'update_diagnosis',
       description:
-        'Record what you have learned, in ONE call per turn covering everything you just ' +
-        'heard - not one call per field. Use only the field names in this schema; there ' +
-        'are no others, and a name you invent is rejected. Confidence keys are full dotted ' +
-        'paths, e.g. {"business.contactName": "high", "practice.teamSize": "assumed"}.',
-      input_schema: jsonSchema(PatchSchema),
-      async run(input) {
+        'Record what their LAST message added, in ONE call per turn - not one call per field, ' +
+        'and never what is already recorded. Put your reply to the owner in "say". Use only ' +
+        'the field names in this schema; there are no others, and a name you invent is ' +
+        'rejected. Confidence only for the fields in this call, keyed by full dotted path, ' +
+        'e.g. {"business.contactName": "high"}.',
+      input_schema: withSay(jsonSchema(PatchSchema)),
+      async run(raw) {
+        // "say" is the reply, not a fact about the business.
+        const { say: _say, ...input } = (raw ?? {}) as Record<string, unknown>;
         /**
          * Keep what is right, return what is not.
          *
@@ -1087,6 +1146,28 @@ export async function judge(
 
 function jsonSchema(schema: z.ZodTypeAny) {
   return zodToJsonSchema(schema, { target: 'openApi3' }) as never;
+}
+
+/**
+ * update_diagnosis with the reply inside it.
+ *
+ * Haiku puts the tool call first and speaks after the result comes back, so
+ * "write your reply, then record" still cost two model calls a turn. With the
+ * reply as the first field of the call, one call is the whole turn.
+ */
+function withSay(schema: { properties?: Record<string, unknown> }): never {
+  return {
+    ...schema,
+    properties: {
+      say: {
+        type: 'string',
+        description:
+          'What you say to the owner now: at most a short acknowledgement and your one question. ' +
+          'They read exactly this.',
+      },
+      ...(schema.properties ?? {}),
+    },
+  } as never;
 }
 
 function deepMerge(

@@ -604,3 +604,60 @@ describe('the summary is said from the judgement, not by a third call', () => {
     expect(summaryReply(new DiagnosisDraft())).toBe('');
   });
 });
+
+describe('the Coach says and records in one call', () => {
+  it('a call with the reply in "say" and no text ends the turn with that reply', async () => {
+    const { runAgent } = await import('../packages/agents/src/run.js');
+    const { db } = stubDb();
+    let n = 0;
+    const out = await runAgent({
+      db,
+      task: 'coach.converse',
+      agent: 'coach',
+      system: 'test',
+      maxTurns: 4,
+      messages: [{ role: 'user', content: 'hi' }],
+      recordOnlyTools: ['update_diagnosis'],
+      create: (async (req: { model: string }) => {
+        n++;
+        return {
+          id: `m${n}`,
+          type: 'message',
+          role: 'assistant',
+          model: req.model,
+          content: [{ type: 'tool_use', id: `c${n}`, name: 'update_diagnosis', input: { say: 'Which states are you licensed in?', practice: { yearsWriting: 6 } } }],
+          stop_reason: 'tool_use',
+          stop_sequence: null,
+          usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        };
+      }) as never,
+      tools: [{ name: 'update_diagnosis', description: 'x', input_schema: { type: 'object' }, run: async () => ({ ok: true }) }],
+    });
+    expect(n).toBe(1);
+    expect(out.text).toBe('Which states are you licensed in?');
+  });
+
+  it('"say" is not a fact about the business, and JSON sent as a string is still recorded', async () => {
+    const { DiagnosisDraft, coachTools } = await import('../packages/agents/src/coach.js');
+    const draft = new DiagnosisDraft();
+    const update = coachTools(draft).find((t) => t.name === 'update_diagnosis')!;
+    const out = (await update.run({
+      say: 'And how many agents are under you?',
+      painPoints: JSON.stringify([{ area: 'lead_followup', evidence: 'If they do not answer the first call we forget them', ownerSeverity: 5 }]),
+    })) as { ok: boolean; notRecorded?: string[] };
+    expect(out.ok).toBe(true);
+    expect(out.notRecorded).toBeUndefined();
+    const d = draft.get() as Record<string, unknown>;
+    expect(d.say).toBeUndefined();
+    expect((d.painPoints as unknown[]).length).toBe(1);
+  });
+
+  it('a deadline in the past is the wrong year, not a target already missed', async () => {
+    const { upcoming } = await import('../packages/agents/src/coach.js');
+    const today = new Date('2026-09-26T12:00:00Z');
+    expect(upcoming('2024-12-31', today)).toBe('2026-12-31');
+    expect(upcoming('2026-03-01', today)).toBe('2027-03-01');
+    expect(upcoming('2026-12-31', today)).toBe('2026-12-31');
+    expect(upcoming('end of year', today)).toBe('end of year');
+  });
+});

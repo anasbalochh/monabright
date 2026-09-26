@@ -231,7 +231,13 @@ export function briefing(
   const state = interviewState(draft, history);
   const left = Math.max(0, opts.maxTurns - opts.turnsTaken);
 
-  const lines: string[] = ['(Not from the owner. Where this conversation stands.)', ''];
+  const lines: string[] = [
+    '(Not from the owner. Where this conversation stands.)',
+    // The year matters for deadlines: "by December 31st" was recorded as a
+    // date two years in the past.
+    `Today is ${new Date().toISOString().slice(0, 10)}.`,
+    '',
+  ];
 
   if (wantsToFinish(history)) {
     lines.push(
@@ -267,7 +273,7 @@ export function briefing(
   }
 
   if (state.done.length) {
-    lines.push(`Already recorded — do not ask again: ${state.done.join('; ')}.`, '');
+    lines.push(`Already recorded — do not ask again, and do not send again: ${state.done.join('; ')}.`, '');
   }
 
   if (state.exhausted.length) {
