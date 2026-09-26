@@ -1,4 +1,4 @@
-import { asksHeldTopic, briefing, isRepeat } from './interview.js';
+import { asksHeldTopic, briefing, isRepeat, wantsToFinish } from './interview.js';
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import { z } from 'zod';
 import {
@@ -442,6 +442,15 @@ export function upcoming(deadline: string, today = new Date()): string {
 /** Words a model reaches for that mean a value the schema spells differently. */
 function normalise(input: unknown): unknown {
   const patch = unstring(structuredClone(input)) as Record<string, any>;
+  // "reedfinancialgroup.com" is a website; the schema wants a URL.
+  const site = patch?.business?.website;
+  if (
+    typeof site === 'string' &&
+    !/^https?:\/\//i.test(site.trim()) &&
+    /^[\w.-]+\.[a-z]{2,}(\/\S*)?$/i.test(site.trim())
+  ) {
+    patch.business.website = `https://${site.trim()}`;
+  }
   const targets = patch?.goals?.targets;
   if (Array.isArray(targets)) {
     for (const t of targets) {
@@ -790,6 +799,28 @@ export async function runCoachTurn(
   const composed = raw.text.trim() ? '' : summaryReply(draft, deps.channel ?? 'text');
   const result = composed ? { ...raw, text: composed } : raw;
   if (composed) return result;
+
+  /**
+   * "Please write the summary" is an instruction, not a hint.
+   *
+   * Seen in the Chrome run: the owner said "I think that's everything —
+   * please write the summary", the briefing told Sage to finish, and she
+   * asked about CE instead. So when the owner asks to finish, code finishes:
+   * the turn above has recorded whatever their last message held, and the
+   * judgement runs here. Only if a required fact is still missing does her
+   * question stand — then it is the question that has to be answered first.
+   */
+  const summarised = (draft.get() as { recommendation?: { headline?: string } }).recommendation?.headline;
+  if (!summarised && wantsToFinish(history)) {
+    const finish = coachTools(
+      draft,
+      deps.db,
+      history.filter((m) => m.role === 'user').map((m) => m.content).slice(-40),
+    ).find((t) => t.name === 'complete_diagnosis')!;
+    const done = (await finish.run({})) as { complete?: boolean };
+    const said = done.complete ? summaryReply(draft, deps.channel ?? 'text') : '';
+    if (said) return { ...raw, text: said };
+  }
 
   /**
    * One question asked twice is the owner's turn wasted.

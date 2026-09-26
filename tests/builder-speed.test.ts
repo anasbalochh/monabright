@@ -661,3 +661,14 @@ describe('the Coach says and records in one call', () => {
     expect(upcoming('end of year', today)).toBe('end of year');
   });
 });
+
+describe('what the owner types is taken as they mean it', () => {
+  it('a bare domain is recorded as their website', async () => {
+    const { DiagnosisDraft, coachTools } = await import('../packages/agents/src/coach.js');
+    const draft = new DiagnosisDraft();
+    const update = coachTools(draft).find((t) => t.name === 'update_diagnosis')!;
+    const out = (await update.run({ business: { website: 'reedfinancialgroup.com' } })) as { notRecorded?: string[] };
+    expect(out.notRecorded).toBeUndefined();
+    expect((draft.get() as { business: { website: string } }).business.website).toBe('https://reedfinancialgroup.com');
+  });
+});
