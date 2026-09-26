@@ -672,3 +672,23 @@ describe('what the owner types is taken as they mean it', () => {
     expect((draft.get() as { business: { website: string } }).business.website).toBe('https://reedfinancialgroup.com');
   });
 });
+
+describe('the judgement is one call', () => {
+  it('two follow-ups with one name are named apart in code, not sent back', async () => {
+    const { distinctNames } = await import('../packages/agents/src/coach.js');
+    const out = distinctNames([
+      { name: 'New lead follow-up', channel: 'sms' },
+      { name: 'new lead follow-up', channel: 'email' },
+      { name: 'No-show', channel: 'sms' },
+      { name: 'No-show', channel: 'sms' },
+    ]);
+    expect(out.map((s) => s.name)).toEqual(['New lead follow-up (text)', 'new lead follow-up (email)', 'No-show (text)', 'No-show (text) 2']);
+  });
+
+  it('a spoken summary keeps its sentences apart', async () => {
+    const { DiagnosisDraft, summaryReply } = await import('../packages/agents/src/coach.js');
+    const draft = new DiagnosisDraft();
+    draft.merge({ recommendation: { headline: 'Put a follow-up behind every lead', rationale: 'r', expectedOutcome: 'e' } } as never);
+    expect(summaryReply(draft, 'voice')).toMatch(/every lead\. I've put/);
+  });
+});

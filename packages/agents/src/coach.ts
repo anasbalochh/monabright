@@ -776,7 +776,10 @@ export function summaryReply(draft: DiagnosisDraft, channel: 'text' | 'voice' = 
     .recommendation;
   if (!r?.headline) return '';
   if (channel === 'voice') {
-    return `Here's what I'd build for you: ${r.headline} I've put the full summary on your screen, so you can check it and change anything before it's built.`;
+    // A headline written without a full stop ran straight into the next
+    // sentence: "…every policy you issue I've put the full summary…".
+    const headline = /[.!?]$/.test(r.headline.trim()) ? r.headline.trim() : `${r.headline.trim()}.`;
+    return `Here's what I'd build for you: ${headline} I've put the full summary on your screen, so you can check it and change anything before it's built.`;
   }
   return [
     "Here's what I'd build for you:",
@@ -1070,6 +1073,8 @@ export async function judge(
      */
     effort: 'low',
     maxTokens: 8_000,
+    // Accepted is finished. The call after it only ever said "Submitted."
+    stopWhen: (tool, out) => tool === 'submit_judgement' && (out as { accepted?: boolean } | null)?.accepted === true,
     messages: [
       {
         role: 'user',
@@ -1110,15 +1115,9 @@ export async function judge(
           // Two follow-ups under one name — seen: a text and an email both
           // called "Bought lead follow-up". A trigger names its sequence, so
           // one of them could never be started, and the owner cannot tell
-          // them apart on their own screen.
-          const names = parsed.data.requested.sequences.map((s) => s.name.trim().toLowerCase());
-          const dup = names.find((n, i) => names.indexOf(n) !== i);
-          if (dup) {
-            problems = [
-              `requested.sequences: two sequences are named "${dup}". Give each its own name, e.g. add "(text)" or "(email)".`,
-            ];
-            return { accepted: false, problems };
-          }
+          // them apart on their own screen. Named apart here, in code: sending
+          // it back cost a whole second Sonnet call, ~10 s of a summary turn.
+          parsed.data.requested.sequences = distinctNames(parsed.data.requested.sequences);
 
           const declined = new Set(parsed.data.declinedByOwner);
           const missed = unaddressedPains(parsed.data.painPoints, parsed.data.requested).filter(
@@ -1219,4 +1218,25 @@ function deepMerge(
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/**
+ * Follow-ups named so no two share a name: a text and an email of the same
+ * name become "… (text)" and "… (email)", and any other clash gets a number.
+ */
+export function distinctNames<T extends { name: string; channel?: string }>(sequences: T[]): T[] {
+  const key = (s: string) => s.trim().toLowerCase();
+  const counts = new Map<string, number>();
+  for (const s of sequences) counts.set(key(s.name), (counts.get(key(s.name)) ?? 0) + 1);
+  const taken = new Set<string>();
+  return sequences.map((s) => {
+    let name = s.name.trim();
+    if ((counts.get(key(name)) ?? 0) > 1 && s.channel) {
+      name = `${name} (${s.channel === 'sms' ? 'text' : s.channel})`;
+    }
+    let candidate = name;
+    for (let i = 2; taken.has(key(candidate)); i++) candidate = `${name} ${i}`;
+    taken.add(key(candidate));
+    return candidate === s.name ? s : { ...s, name: candidate };
+  });
 }
