@@ -68,7 +68,7 @@ export function focusList(
       items.push({
         tone: 'warn',
         title: `${m.name}'s CE is due soon`,
-        detail: m.ceDueOn ? `Due ${m.ceDueOn}.` : 'Due within sixty days.',
+        detail: m.ceDueOn ? `Due ${plainDate(m.ceDueOn)}.` : 'Due within sixty days.',
         go: 'team',
       });
     }
@@ -184,4 +184,12 @@ export function ago(at: number, now = Date.now()): string {
   const days = Math.round(hours / 24);
   if (days < 30) return `${days}d ago`;
   return new Date(at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
+/** "2026-10-20" as a person writes it: "Oct 20, 2026". */
+function plainDate(iso: string): string {
+  const d = new Date(`${iso.slice(0, 10)}T00:00:00Z`);
+  return Number.isNaN(d.getTime())
+    ? iso
+    : new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }).format(d);
 }

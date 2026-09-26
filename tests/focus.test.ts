@@ -87,3 +87,12 @@ describe('numbers on the overview', () => {
     expect(formatValue('policies_issued', 1200)).toBe('1,200');
   });
 });
+
+describe('dates in the focus list', () => {
+  it('a CE date reads as a date', () => {
+    const items = focusList(null, null, [
+      { id: 'k', name: 'Kevin', contractLevel: '50', overridePoints: null, statesLicensed: ['TX'], ceDueOn: '2026-10-20', ceStatus: 'due_soon', chargebackExposureUsd: 0, status: 'active' },
+    ]);
+    expect(items[0]!.detail).toBe('Due Oct 20, 2026.');
+  });
+});

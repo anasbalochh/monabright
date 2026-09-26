@@ -148,6 +148,38 @@ Answer in these words; the point is to see Sage handle a real person, not a scri
 
 Filled in after each full run. Newest first.
 
+### Run 2026-09-26 — production (`hnd1`), owner's own account (balochanasss321@…), Chrome
+
+Persona: **P2** Marcus Reed, Reed Financial Group LLC (WFG SMD, 12 agents / 9 active, TX-OK-LA, target $250,000 team premium by Dec 31 and 20 policies a month). Full flow, then the redesigned CRM used by hand: 4 leads added, 3 moved, 4 agents on the roster, 2 readings recorded.
+
+Measured, and what was fixed during the run:
+
+| Step | Before | After | Fix |
+|---|---|---|---|
+| Coach turn | 7–17 s (2 calls, ~800 output tokens each) | 2.6–6 s, one call | Reply goes in `say` inside `update_diagnosis`; only new facts sent; stringified `painPoints` parsed |
+| "Please write the summary" | Sage asked another question | Summary written | Code runs the judgement when the owner asks to finish |
+| Summary (judgement) | 26 s, 3 Sonnet calls | expected ~1 call | Duplicate follow-up names fixed in code; accepted submission ends the run |
+| Builder | 42 s, 4,707 tokens, 2 submissions | template chosen by name in code | "No-Show Recovery", "Post-Issue Check-In" etc. map to tested templates; summary step count from the template |
+| Team screen after a team build | "Team tracking is not set up" | Roster works | Applied plan with `team.enable` counts as set up |
+| Pace after two readings minutes apart | "On track" (false) | No pace until readings are ≥ 3 days apart | `MIN_PACE_WEEKS` in insight.ts |
+| Automations | "Nothing on a calendar" for a build with 4 follow-ups | Each follow-up, what starts it, who is in it | `followUps` in the schedule view |
+| Lead with no consent | No chip | "Call only" | Board always sends the consent list |
+| Deadline "December 31st" | Recorded as 2024-12-31 | Next occurrence | `upcoming()`, and the briefing gives today's date |
+
+| ID | Result | Notes |
+|---|---|---|
+| C-01…C-08 | ✅ | 11 owner messages; recorded 15 of 18 topics; "after no answer" left open although said ("we forget them") — covered by the pain points |
+| S-01…S-04 | ✅ | 3 problems each with its build; business details from the conversation; problems now in words, not `lead_followup` |
+| B-01…B-05 | ✅ | 15 actions: consent, owner alerts, 7-stage pipeline, team roster, 2 dashboards, form, 4 follow-ups, 4 stage triggers; messages previewed before approval |
+| CRM-01 Overview | ✅ | Greeting, 7 KPI cards with change and trend line, 2 target rings (65%, 61%), focus list (CE overdue, CE due soon, $6,050 chargeback exposure, 1 lead call-only) |
+| CRM-02 Pipeline | ✅ | Kanban, colored stages, avatars, consent chips, Move to…, drag and drop; add lead 1.4–2.2 s |
+| CRM-03 Contacts | ✅ | Table with stage pill, Can reach by, Added |
+| CRM-04 Team | ✅ | 4 agents in 0.6–1.0 s each; CE pills; exposure bars; summary cards |
+| CRM-05 Automations | ✅ | 4 follow-ups; consent gate stops leads without consent (shown as stopped) |
+| CRM-06 Meetings | ✅ | Booking form lists the 4 leads |
+
+Still open: texts and emails do not leave the building until Twilio (A2P) and a Resend key are connected — Phase 2 / owner's accounts.
+
 ### Run 2026-09-25/26 — production (`hnd1`), owner's own account, Chrome
 
 Personas: **P2** Marcus Hill (team leader) end to end; **P3** Priya Shah (email only) end to end; **P1** Sara Mitchell earlier the same day. Model cost of the whole run ≈ $0.35.
