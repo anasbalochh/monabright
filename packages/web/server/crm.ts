@@ -135,7 +135,10 @@ export async function boardFor(orgId: string): Promise<Board | null> {
         // Nothing here is seeded. Every row is somebody who actually arrived.
         sample: false,
         createdAt: new Date(o.created_at).getTime(),
-        ...(consentsFor ? { consents: consentsFor } : {}),
+        // Always present for a real lead, empty when they agreed to nothing:
+        // an absent list showed no chip at all, where the card should say
+        // "Call only".
+        consents: consentsFor ?? [],
       });
     }
     leads.sort((a, b) => b.createdAt - a.createdAt);
@@ -353,8 +356,16 @@ export async function teamFor(orgId: string): Promise<TeamMember[] | null> {
 
     // Null, not empty: nothing built means no roster, which is different from
     // a roster with nobody on it yet.
+    //
+    // A build with team.enable and nobody named yet writes no rows, so the
+    // roster is known to exist from the applied plan. Seen on a team leader's
+    // build: "Set up team tracking" on the plan, then "Team tracking is not
+    // set up" on the Team screen, with no way to add the first person.
     if (!rows.length) {
-      const enabled = await db.selectOne('team_members', {});
+      const plans = await db.selectMany<{ actions: { actionId?: string }[] | null }>('build_plans', {
+        status: 'applied',
+      });
+      const enabled = plans.some((p) => (p.actions ?? []).some((a) => a?.actionId === 'team.enable'));
       if (!enabled) return null;
     }
 

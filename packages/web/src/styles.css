@@ -1531,7 +1531,7 @@ body { font-family: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system
   flex: 0 0 290px;
   display: flex;
   flex-direction: column;
-  max-height: calc(100dvh - 220px);
+  max-height: max(460px, calc(100dvh - 220px));
   border: 1px solid transparent;
   border-radius: 15px;
   background: oklch(95% 0.008 120);
