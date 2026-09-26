@@ -113,9 +113,25 @@ export interface SegmentSummary {
   size: number;
 }
 
+/** A follow-up the build made, and who is in it. */
+export interface FollowUp {
+  id: string;
+  name: string;
+  channel: 'sms' | 'email' | 'mixed';
+  messages: number;
+  toOwner: number;
+  days: number;
+  startsWhen: string;
+  running: number;
+  finished: number;
+  stopped: number;
+}
+
 export interface ScheduleView {
   sends: ScheduledSend[];
   groups: SegmentSummary[];
+  /** Missing on an older server. */
+  followUps?: FollowUp[];
 }
 
 export interface SessionView {

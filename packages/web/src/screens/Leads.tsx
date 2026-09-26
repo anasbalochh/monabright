@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from "react";
 import {
   api,
   type Appointment,
@@ -8,13 +8,13 @@ import {
   type Lead,
   type ScheduleView,
   type TeamMember,
-} from '../api.js';
-import { Drawer } from '../components/Drawer.js';
-import { Avatar, Icon, type IconName } from '../components/Icon.js';
-import { Appointments } from './Appointments.js';
-import { Dashboard, stageColor } from './Dashboard.js';
-import { ago } from './focus.js';
-import { Team } from './Team.js';
+} from "../api.js";
+import { Drawer } from "../components/Drawer.js";
+import { Avatar, Icon, type IconName } from "../components/Icon.js";
+import { Appointments } from "./Appointments.js";
+import { Dashboard, stageColor } from "./Dashboard.js";
+import { ago } from "./focus.js";
+import { Team } from "./Team.js";
 
 /**
  * The CRM the build made.
@@ -28,31 +28,46 @@ import { Team } from './Team.js';
  * stand, what to focus on — then the pipeline, the contacts, the meetings,
  * what goes out on its own, and the team.
  */
-type Tab = 'overview' | 'board' | 'table' | 'diary' | 'schedule' | 'team';
+type Tab = "overview" | "board" | "table" | "diary" | "schedule" | "team";
 
 const NAV: { tab: Tab; label: string; icon: IconName; live?: boolean }[] = [
-  { tab: 'overview', label: 'Overview', icon: 'home', live: true },
-  { tab: 'board', label: 'Pipeline', icon: 'board' },
-  { tab: 'table', label: 'Contacts', icon: 'users' },
-  { tab: 'diary', label: 'Meetings', icon: 'calendar', live: true },
-  { tab: 'schedule', label: 'Automations', icon: 'bolt', live: true },
-  { tab: 'team', label: 'Team', icon: 'shield', live: true },
+  { tab: "overview", label: "Overview", icon: "home", live: true },
+  { tab: "board", label: "Pipeline", icon: "board" },
+  { tab: "table", label: "Contacts", icon: "users" },
+  { tab: "diary", label: "Meetings", icon: "calendar", live: true },
+  { tab: "schedule", label: "Automations", icon: "bolt", live: true },
+  { tab: "team", label: "Team", icon: "shield", live: true },
 ];
 
 /** What each tab is, in the owner's words. */
-const HEADINGS: Record<Tab, { title: string; hint: (pipeline: string) => string }> = {
-  overview: { title: 'Overview', hint: () => '' },
+const HEADINGS: Record<
+  Tab,
+  { title: string; hint: (pipeline: string) => string }
+> = {
+  overview: { title: "Overview", hint: () => "" },
   board: {
-    title: 'Pipeline',
-    hint: (p) => `The stages of “${p}” — built from your conversation. Drag a card to move it.`,
+    title: "Pipeline",
+    hint: (p) =>
+      `The stages of “${p}” — built from your conversation. Drag a card to move it.`,
   },
-  table: { title: 'Contacts', hint: (p) => `Everyone in “${p}”, and what each one agreed to.` },
-  diary: { title: 'Meetings', hint: () => 'What is booked, and which reminders have gone out.' },
+  table: {
+    title: "Contacts",
+    hint: (p) => `Everyone in “${p}”, and what each one agreed to.`,
+  },
+  diary: {
+    title: "Meetings",
+    hint: () => "What is booked, and which reminders have gone out.",
+  },
   schedule: {
-    title: 'Automations',
-    hint: () => 'Sends that come round on a calendar, and how many people each one reaches today.',
+    title: "Automations",
+    hint: () =>
+      "Your follow-ups, what starts each one, and who is in them right now.",
   },
-  team: { title: 'Team', hint: () => 'Contract levels, licensing and CE — sorted by what needs you first.' },
+  team: {
+    title: "Team",
+    hint: () =>
+      "Contract levels, licensing and CE — sorted by what needs you first.",
+  },
 };
 
 export function Leads({
@@ -74,12 +89,16 @@ export function Leads({
   business?: string;
   /** The public lead form, once the build has published one. */
   formUrl?: string | null;
-  onAdd(name: string, contact: string, agreed: { sms: boolean; email: boolean }): void;
+  onAdd(
+    name: string,
+    contact: string,
+    agreed: { sms: boolean; email: boolean },
+  ): void;
   onMove(leadId: string, stage: string): void;
   onBack(): void;
 }) {
-  const [name, setName] = useState('');
-  const [contact, setContact] = useState('');
+  const [name, setName] = useState("");
+  const [contact, setContact] = useState("");
   /**
    * What the owner says this person agreed to.
    *
@@ -93,8 +112,8 @@ export function Leads({
   /** The name just added, highlighted until the next one. */
   const [recent, setRecent] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  const [query, setQuery] = useState('');
-  const [layout, setLayout] = useState<Tab>(sessionId ? 'overview' : 'board');
+  const [query, setQuery] = useState("");
+  const [layout, setLayout] = useState<Tab>(sessionId ? "overview" : "board");
   const [appointments, setAppointments] = useState<Appointment[] | null>(null);
   const [team, setTeam] = useState<TeamMember[] | null>(null);
   const [dashboard, setDashboard] = useState<DashboardView | null>(null);
@@ -108,8 +127,11 @@ export function Leads({
    * dashboard…" on screen for ever, with the reason in a variable nothing
    * rendered.
    */
-  const [errors, setErrors] = useState<Partial<Record<'schedule' | 'diary' | 'team' | 'dashboard', string>>>({});
-  const fail = (part: keyof typeof errors) => (e: Error) => setErrors((x) => ({ ...x, [part]: e.message }));
+  const [errors, setErrors] = useState<
+    Partial<Record<"schedule" | "diary" | "team" | "dashboard", string>>
+  >({});
+  const fail = (part: keyof typeof errors) => (e: Error) =>
+    setErrors((x) => ({ ...x, [part]: e.message }));
   /** Drag and drop on the board: the card in the air, and the column under it. */
   const [dragging, setDragging] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
@@ -118,45 +140,55 @@ export function Leads({
   // Loaded when the tab that needs it is opened, not with the board: most
   // visits to this screen are somebody adding a lead.
   useEffect(() => {
-    if (layout !== 'schedule' || !sessionId || schedule) return;
-    api.schedule(sessionId).then(setSchedule).catch(fail('schedule'));
+    if (layout !== "schedule" || !sessionId || schedule) return;
+    api.schedule(sessionId).then(setSchedule).catch(fail("schedule"));
   }, [layout, sessionId, schedule]);
 
   // Every action on the diary returns the whole list, so this only ever runs
   // for the first look.
   useEffect(() => {
-    if (layout !== 'diary' || !sessionId || appointments) return;
+    if (layout !== "diary" || !sessionId || appointments) return;
     api
       .appointments(sessionId)
       .then((r) => setAppointments(r.appointments))
-      .catch(fail('diary'));
+      .catch(fail("diary"));
   }, [layout, sessionId, appointments]);
 
   useEffect(() => {
-    if ((layout !== 'team' && layout !== 'overview') || !sessionId || team || errors.team) return;
+    if (
+      (layout !== "team" && layout !== "overview") ||
+      !sessionId ||
+      team ||
+      errors.team
+    )
+      return;
     api
       .team(sessionId)
       .then((r) => setTeam(r.members))
-      .catch(fail('team'));
+      .catch(fail("team"));
   }, [layout, sessionId, team, errors.team]);
 
   useEffect(() => {
-    if (layout !== 'overview' || !sessionId || dashboard || errors.dashboard) return;
-    api.dashboard(sessionId).then(setDashboard).catch(fail('dashboard'));
+    if (layout !== "overview" || !sessionId || dashboard || errors.dashboard)
+      return;
+    api.dashboard(sessionId).then(setDashboard).catch(fail("dashboard"));
   }, [layout, sessionId, dashboard, errors.dashboard]);
 
   // "Saved" goes away on its own; the highlight on the card stays.
   useEffect(() => {
     if (!recent) return;
-    const t = setTimeout(() => setRecent((r) => (r === recent ? null : r)), 6000);
+    const t = setTimeout(
+      () => setRecent((r) => (r === recent ? null : r)),
+      6000,
+    );
     return () => clearTimeout(t);
   }, [recent]);
 
   function add() {
     const n = name.trim();
     if (!n || busy) return;
-    setName('');
-    setContact('');
+    setName("");
+    setContact("");
     setAgreedSms(false);
     setAgreedEmail(false);
     setRecent(n);
@@ -173,7 +205,11 @@ export function Leads({
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
     return q
-      ? board.leads.filter((l) => l.name.toLowerCase().includes(q) || l.contact.toLowerCase().includes(q))
+      ? board.leads.filter(
+          (l) =>
+            l.name.toLowerCase().includes(q) ||
+            l.contact.toLowerCase().includes(q),
+        )
       : board.leads;
   }, [board.leads, query]);
 
@@ -184,7 +220,9 @@ export function Leads({
     setOver(null);
   };
 
-  const justSaved = recent ? board.leads.find((l) => l.name === recent) : undefined;
+  const justSaved = recent
+    ? board.leads.find((l) => l.name === recent)
+    : undefined;
   const real = board.leads.filter((l) => !l.sample).length;
   const tabs = NAV.filter((n) => !n.live || sessionId);
 
@@ -192,19 +230,25 @@ export function Leads({
     <div className="crm">
       <aside className="crm-side">
         <div className="crm-org">
-          <span className="crm-mark">{(business ?? 'M').trim().charAt(0).toUpperCase()}</span>
+          <span className="crm-mark">
+            {(business ?? "M").trim().charAt(0).toUpperCase()}
+          </span>
           <div>
-            <strong>{business ?? 'Your CRM'}</strong>
-            <span>{owner ?? 'Built by Monabright'}</span>
+            <strong>{business ?? "Your CRM"}</strong>
+            <span>{owner ?? "Built by Monabright"}</span>
           </div>
         </div>
 
         <nav className="crm-nav">
           {tabs.map((n) => (
-            <button key={n.tab} className={layout === n.tab ? 'on' : ''} onClick={() => setLayout(n.tab)}>
+            <button
+              key={n.tab}
+              className={layout === n.tab ? "on" : ""}
+              onClick={() => setLayout(n.tab)}
+            >
               <Icon name={n.icon} size={18} />
               <span>{n.label}</span>
-              {n.tab === 'board' && <em>{real}</em>}
+              {n.tab === "board" && <em>{real}</em>}
             </button>
           ))}
         </nav>
@@ -226,7 +270,7 @@ export function Leads({
                     });
                   }}
                 >
-                  {copied ? 'Copied' : 'Copy link'}
+                  {copied ? "Copied" : "Copy link"}
                 </button>
               </div>
             </div>
@@ -238,19 +282,23 @@ export function Leads({
       </aside>
 
       <main className="crm-main">
-        {layout !== 'overview' && (
+        {layout !== "overview" && (
           <header className="crm-head">
             <div>
               <h1>{HEADINGS[layout].title}</h1>
               <p className="hint">{HEADINGS[layout].hint(board.pipeline)}</p>
             </div>
-            {(layout === 'board' || layout === 'table') && (
+            {(layout === "board" || layout === "table") && (
               <label className="search">
                 <Icon name="search" size={16} />
-                <input value={query} placeholder="Search leads" onChange={(e) => setQuery(e.target.value)} />
+                <input
+                  value={query}
+                  placeholder="Search leads"
+                  onChange={(e) => setQuery(e.target.value)}
+                />
               </label>
             )}
-            {(layout === 'board' || layout === 'table') && (
+            {(layout === "board" || layout === "table") && (
               <button className="btn" onClick={() => setAdding(true)}>
                 <Icon name="plus" size={16} /> Add lead
               </button>
@@ -260,11 +308,12 @@ export function Leads({
 
         {justSaved && (
           <div className="toast" role="status">
-            <Icon name="check" size={16} /> <strong>{justSaved.name}</strong> saved in “{justSaved.stage}”.
+            <Icon name="check" size={16} /> <strong>{justSaved.name}</strong>{" "}
+            saved in “{justSaved.stage}”.
           </div>
         )}
 
-        {layout === 'overview' && sessionId ? (
+        {layout === "overview" && sessionId ? (
           <>
             <Dashboard
               sessionId={sessionId}
@@ -277,29 +326,34 @@ export function Leads({
               business={business}
               onGo={(t) => setLayout(t)}
             />
-            <button className="fab" onClick={() => setAdding(true)} aria-label="Add lead">
+            <button
+              className="fab"
+              onClick={() => setAdding(true)}
+              aria-label="Add lead"
+            >
               <Icon name="plus" size={20} /> Add lead
             </button>
           </>
-        ) : layout === 'board' ? (
+        ) : layout === "board" ? (
           <div className="kanban">
             {board.stages.map((stage, i) => {
               const inStage = shown.filter((l) => l.stage === stage);
               return (
                 <section
-                  className={`lane ${over === stage ? 'over' : ''}`}
+                  className={`lane ${over === stage ? "over" : ""}`}
                   key={stage}
-                  style={{ ['--c' as string]: stageColor(i) }}
+                  style={{ ["--c" as string]: stageColor(i) }}
                   onDragOver={(e) => {
                     e.preventDefault();
                     if (over !== stage) setOver(stage);
                   }}
                   onDragLeave={(e) => {
-                    if (!e.currentTarget.contains(e.relatedTarget as Node)) setOver(null);
+                    if (!e.currentTarget.contains(e.relatedTarget as Node))
+                      setOver(null);
                   }}
                   onDrop={(e) => {
                     e.preventDefault();
-                    drop(stage, e.dataTransfer.getData('text/plain'));
+                    drop(stage, e.dataTransfer.getData("text/plain"));
                   }}
                 >
                   <header>
@@ -308,7 +362,11 @@ export function Leads({
                     <span className="lane-count">{inStage.length}</span>
                   </header>
                   <div className="lane-body">
-                    {inStage.length === 0 && <p className="lane-empty">{dragging ? 'Drop here' : 'Nothing here yet'}</p>}
+                    {inStage.length === 0 && (
+                      <p className="lane-empty">
+                        {dragging ? "Drop here" : "Nothing here yet"}
+                      </p>
+                    )}
                     {inStage.map((lead) => (
                       <LeadCard
                         key={lead.id}
@@ -326,9 +384,9 @@ export function Leads({
               );
             })}
           </div>
-        ) : layout === 'schedule' ? (
-          <Schedule view={schedule} error={errors.schedule ?? ''} />
-        ) : layout === 'diary' ? (
+        ) : layout === "schedule" ? (
+          <Schedule view={schedule} error={errors.schedule ?? ""} />
+        ) : layout === "diary" ? (
           <div className="panelwrap">
             <Appointments
               sessionId={sessionId!}
@@ -338,8 +396,13 @@ export function Leads({
               onChange={setAppointments}
             />
           </div>
-        ) : layout === 'team' ? (
-          <Team sessionId={sessionId!} members={team} error={errors.team} onChange={setTeam} />
+        ) : layout === "team" ? (
+          <Team
+            sessionId={sessionId!}
+            members={team}
+            error={errors.team}
+            onChange={setTeam}
+          />
         ) : (
           <section className="card">
             <div className="tablewrap">
@@ -355,13 +418,18 @@ export function Leads({
                 </thead>
                 <tbody>
                   {shown.map((lead) => (
-                    <tr key={lead.id} className={recent && lead.name === recent ? 'fresh' : ''}>
+                    <tr
+                      key={lead.id}
+                      className={recent && lead.name === recent ? "fresh" : ""}
+                    >
                       <td>
                         <div className="person">
                           <Avatar name={lead.name} size={30} />
                           <div>
                             <strong>{lead.name}</strong>
-                            {lead.sample && <span className="sample">Sample</span>}
+                            {lead.sample && (
+                              <span className="sample">Sample</span>
+                            )}
                           </div>
                         </div>
                       </td>
@@ -369,19 +437,29 @@ export function Leads({
                       <td>
                         <span
                           className="stagepill"
-                          style={{ ['--c' as string]: stageColor(board.stages.indexOf(lead.stage)) }}
+                          style={{
+                            ["--c" as string]: stageColor(
+                              board.stages.indexOf(lead.stage),
+                            ),
+                          }}
                         >
                           {lead.stage}
                         </span>
                       </td>
-                      <td>{lead.consents ? <Consent records={lead.consents} /> : <span className="dim">—</span>}</td>
+                      <td>
+                        {lead.consents ? (
+                          <Consent records={lead.consents} />
+                        ) : (
+                          <span className="dim">—</span>
+                        )}
+                      </td>
                       <td className="dim">{ago(lead.createdAt)}</td>
                     </tr>
                   ))}
                   {shown.length === 0 && (
                     <tr>
                       <td colSpan={5} className="dim center">
-                        {query ? 'Nobody matches that.' : 'No leads yet.'}
+                        {query ? "Nobody matches that." : "No leads yet."}
                       </td>
                     </tr>
                   )}
@@ -406,7 +484,7 @@ export function Leads({
               value={name}
               placeholder="Who came in?"
               onChange={(e) => setName(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && add()}
+              onKeyDown={(e) => e.key === "Enter" && add()}
             />
           </label>
           <label>
@@ -415,27 +493,37 @@ export function Leads({
               value={contact}
               placeholder="305-555-0142 or name@example.com"
               onChange={(e) => setContact(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && add()}
+              onKeyDown={(e) => e.key === "Enter" && add()}
             />
           </label>
         </div>
         <fieldset className="agreed">
           <legend>They agreed to be contacted by</legend>
           <label className="check">
-            <input type="checkbox" checked={agreedSms} onChange={(e) => setAgreedSms(e.target.checked)} />
+            <input
+              type="checkbox"
+              checked={agreedSms}
+              onChange={(e) => setAgreedSms(e.target.checked)}
+            />
             <span>
               <strong>Text</strong>
               <em>Follow-up texts, with STOP to opt out</em>
             </span>
           </label>
           <label className="check">
-            <input type="checkbox" checked={agreedEmail} onChange={(e) => setAgreedEmail(e.target.checked)} />
+            <input
+              type="checkbox"
+              checked={agreedEmail}
+              onChange={(e) => setAgreedEmail(e.target.checked)}
+            />
             <span>
               <strong>Email</strong>
               <em>Follow-up emails, with an unsubscribe link</em>
             </span>
           </label>
-          <p className="dim small">Tick only what they actually agreed to. Nothing is sent without it.</p>
+          <p className="dim small">
+            Tick only what they actually agreed to. Nothing is sent without it.
+          </p>
         </fieldset>
         <div className="formactions">
           <button className="btn" onClick={add} disabled={busy || !name.trim()}>
@@ -467,14 +555,14 @@ function LeadCard({
   onMove(leadId: string, stage: string): void;
   onDrag(id: string | null): void;
 }) {
-  const email = lead.contact.includes('@');
+  const email = lead.contact.includes("@");
   return (
     <article
-      className={`kcard ${fresh ? 'fresh' : ''} ${dragging ? 'dragging' : ''}`}
+      className={`kcard ${fresh ? "fresh" : ""} ${dragging ? "dragging" : ""}`}
       draggable={!busy}
       onDragStart={(e) => {
-        e.dataTransfer.setData('text/plain', lead.id);
-        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData("text/plain", lead.id);
+        e.dataTransfer.effectAllowed = "move";
         onDrag(lead.id);
       }}
       onDragEnd={() => onDrag(null)}
@@ -485,7 +573,7 @@ function LeadCard({
           <strong>{lead.name}</strong>
           {lead.contact ? (
             <span>
-              <Icon name={email ? 'mail' : 'phone'} size={12} /> {lead.contact}
+              <Icon name={email ? "mail" : "phone"} size={12} /> {lead.contact}
             </span>
           ) : (
             <span className="dim">No contact info</span>
@@ -499,7 +587,11 @@ function LeadCard({
         <span className="dim when">{ago(lead.createdAt)}</span>
       </div>
       {onward && (
-        <button className="kmove" disabled={busy} onClick={() => onMove(lead.id, onward)}>
+        <button
+          className="kmove"
+          disabled={busy}
+          onClick={() => onMove(lead.id, onward)}
+        >
           Move to {onward} <Icon name="arrow" size={13} />
         </button>
       )}
@@ -517,12 +609,14 @@ function LeadCard({
  */
 function Consent({ records }: { records: ConsentRecord[] }) {
   // By channel: a lead who agreed to email only was labelled "Texting OK".
-  const granted = new Set(records.filter((r) => r.granted).map((r) => r.channel));
+  const granted = new Set(
+    records.filter((r) => r.granted).map((r) => r.channel),
+  );
   if (!granted.size) return <span className="consent none">Call only</span>;
   return (
     <span className="consents">
-      {granted.has('sms') && <span className="consent ok">Text ✓</span>}
-      {granted.has('email') && <span className="consent ok">Email ✓</span>}
+      {granted.has("sms") && <span className="consent ok">Text ✓</span>}
+      {granted.has("email") && <span className="consent ok">Email ✓</span>}
     </span>
   );
 }
@@ -536,68 +630,136 @@ function Consent({ records }: { records: ConsentRecord[] }) {
  * downline. "Every 25 December · 214 people · Clients" is a sentence an owner
  * can look at and say no to.
  */
-function Schedule({ view, error }: { view: ScheduleView | null; error: string }) {
+function Schedule({
+  view,
+  error,
+}: {
+  view: ScheduleView | null;
+  error: string;
+}) {
   if (error) return <div className="ov-note">{error}</div>;
   if (!view) return <div className="ov-note">Reading the schedule…</div>;
 
+  const followUps = view.followUps ?? [];
   return (
-    <div className="ov-grid two">
+    <div className="autoview">
       <section className="card">
         <header className="card-head">
           <h2>
-            <Icon name="bolt" size={16} /> Sends that come round
+            <Icon name="bolt" size={16} /> Follow-ups
           </h2>
+          <span className="dim">{followUps.length} running on their own</span>
         </header>
-        {view.sends.length === 0 && (
+        {followUps.length === 0 ? (
           <div className="empty">
-            <p>Nothing is on a calendar yet. Follow-ups that start when a lead arrives are on the plan.</p>
+            <p>No follow-ups in this build.</p>
+          </div>
+        ) : (
+          <div className="flows">
+            {followUps.map((f) => (
+              <article className="flow" key={f.id}>
+                <div className="flow-top">
+                  <span className={`flow-icon ${f.channel}`}>
+                    <Icon
+                      name={f.channel === "email" ? "mail" : "phone"}
+                      size={16}
+                    />
+                  </span>
+                  <div>
+                    <strong>{f.name}</strong>
+                    <span className="dim">
+                      {f.messages} {f.messages === 1 ? "message" : "messages"}{" "}
+                      over {f.days} {f.days === 1 ? "day" : "days"}
+                      {f.toOwner > 0 &&
+                        ` · ${f.toOwner} alert${f.toOwner === 1 ? "" : "s"} to your phone`}
+                    </span>
+                  </div>
+                </div>
+                <p className="flow-when">
+                  <Icon name="arrow" size={13} /> {f.startsWhen}
+                </p>
+                <div className="flow-stats">
+                  <span>
+                    <strong>{f.running}</strong> in it now
+                  </span>
+                  <span>
+                    <strong>{f.finished}</strong> finished
+                  </span>
+                  {f.stopped > 0 && (
+                    <span>
+                      <strong>{f.stopped}</strong> stopped
+                    </span>
+                  )}
+                </div>
+              </article>
+            ))}
           </div>
         )}
-        <ul className="rows">
-          {view.sends.map((send) => (
-            <li key={send.id}>
-              <div>
-                <strong>{send.name}</strong>
-                <span className="dim">
-                  {send.when} · {send.timezone.split('/').pop()?.replace(/_/g, ' ')} · starts “{send.sequence}”
-                </span>
-              </div>
-              {send.audience ? (
-                <span className="consent ok">
-                  {send.audience} · {send.reach}
-                </span>
-              ) : (
-                // Said loudly on purpose. No group named means every contact,
-                // and for a business with a downline that is the owner's own
-                // agents.
-                <span className="consent warn">Everyone · {send.reach}</span>
-              )}
-            </li>
-          ))}
-        </ul>
       </section>
 
-      <section className="card">
-        <header className="card-head">
-          <h2>
-            <Icon name="users" size={16} /> Groups
-          </h2>
-        </header>
-        {view.groups.length === 0 && <p className="dim">No groups yet.</p>}
-        <ul className="rows">
-          {view.groups.map((group) => (
-            <li key={group.id}>
-              <div>
-                <strong>{group.name}</strong>
-                <span className="dim">{group.means}</span>
-              </div>
-              <span className="pill">
-                {group.size} {group.size === 1 ? 'person' : 'people'}
-              </span>
-            </li>
-          ))}
-        </ul>
-      </section>
+      <div className="ov-grid two">
+        <section className="card">
+          <header className="card-head">
+            <h2>
+              <Icon name="calendar" size={16} /> Sends that come round
+            </h2>
+          </header>
+          {view.sends.length === 0 && (
+            <div className="empty">
+              <p>
+                Nothing on a calendar — no birthday, holiday or yearly sends in
+                this build.
+              </p>
+            </div>
+          )}
+          <ul className="rows">
+            {view.sends.map((send) => (
+              <li key={send.id}>
+                <div>
+                  <strong>{send.name}</strong>
+                  <span className="dim">
+                    {send.when} ·{" "}
+                    {send.timezone.split("/").pop()?.replace(/_/g, " ")} ·
+                    starts “{send.sequence}”
+                  </span>
+                </div>
+                {send.audience ? (
+                  <span className="consent ok">
+                    {send.audience} · {send.reach}
+                  </span>
+                ) : (
+                  // Said loudly on purpose. No group named means every contact,
+                  // and for a business with a downline that is the owner's own
+                  // agents.
+                  <span className="consent warn">Everyone · {send.reach}</span>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+
+        <section className="card">
+          <header className="card-head">
+            <h2>
+              <Icon name="users" size={16} /> Groups
+            </h2>
+          </header>
+          {view.groups.length === 0 && <p className="dim">No groups yet.</p>}
+          <ul className="rows">
+            {view.groups.map((group) => (
+              <li key={group.id}>
+                <div>
+                  <strong>{group.name}</strong>
+                  <span className="dim">{group.means}</span>
+                </div>
+                <span className="pill">
+                  {group.size} {group.size === 1 ? "person" : "people"}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      </div>
     </div>
   );
 }

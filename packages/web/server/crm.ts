@@ -841,9 +841,32 @@ export interface SegmentSummary {
   size: number;
 }
 
+/**
+ * A follow-up the build made, and what it is doing.
+ *
+ * The Automations screen listed only sends on a calendar, so a build with
+ * four follow-ups, each started by a stage, showed "Nothing is on a
+ * calendar yet" — the owner could not see the automation they had just
+ * approved, what starts it, or who is in it.
+ */
+export interface FollowUp {
+  id: string;
+  name: string;
+  channel: 'sms' | 'email' | 'mixed';
+  messages: number;
+  /** Of those, how many go to the owner's phone rather than the lead. */
+  toOwner: number;
+  days: number;
+  startsWhen: string;
+  running: number;
+  finished: number;
+  stopped: number;
+}
+
 export interface ScheduleView {
   sends: ScheduledSend[];
   groups: SegmentSummary[];
+  followUps: FollowUp[];
 }
 
 const MONTHS = [
@@ -885,18 +908,65 @@ export async function scheduleFor(orgId: string): Promise<ScheduleView> {
       on_month: number | null;
       on_day: number | null;
       on_weekday: number | null;
+      on_stage: string | null;
+      source_field: string | null;
       segment_id: string | null;
       sequence_id: string;
       timezone: string;
       active: boolean;
     }>('triggers', { active: true });
 
+    const sequences = await db.selectMany<{ id: string; name: string; active: boolean; created_at?: string }>(
+      'sequences',
+      {},
+    );
+    const steps = await db.selectMany<{ sequence_id: string; wait_hours: number; channel: 'sms' | 'email'; audience?: string }>(
+      'sequence_steps',
+      {},
+    );
+    const enrollments = await db.selectMany<{ sequence_id: string; status: string }>('enrollments', {});
+    const firstStage = (
+      await db.selectMany<{ name: string; position: number; pipeline_id: string }>('stages', {})
+    ).sort((a, b) => a.position - b.position)[0]?.name;
+
+    const followUps: FollowUp[] = sequences
+      .filter((s) => s.active)
+      .sort((a, b) => String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')))
+      .map((s) => {
+        const own = steps.filter((st) => st.sequence_id === s.id);
+        const channels = new Set(own.filter((st) => st.audience !== 'owner').map((st) => st.channel));
+        const starts = triggers.filter((t) => t.sequence_id === s.id);
+        const when = starts.map((t) =>
+          t.kind === 'stage_change'
+            ? t.on_stage === firstStage
+              ? `When a lead arrives in “${t.on_stage}”`
+              : `When you move someone to “${t.on_stage}”`
+            : t.kind === 'birthday'
+              ? 'On their birthday'
+              : t.kind === 'date_field'
+                ? `From the date in “${(t.source_field ?? '').replace(/_/g, ' ')}”`
+                : 'On a calendar',
+        );
+        const mine = enrollments.filter((e) => e.sequence_id === s.id);
+        return {
+          id: s.id,
+          name: s.name,
+          channel: channels.size > 1 ? 'mixed' : ((channels.values().next().value as 'sms' | 'email' | undefined) ?? 'sms'),
+          messages: own.length,
+          toOwner: own.filter((st) => st.audience === 'owner').length,
+          days: Math.round(own.reduce((t, st) => t + st.wait_hours, 0) / 24),
+          startsWhen: when.length ? [...new Set(when)].join(' · ') : 'When you start it',
+          running: mine.filter((e) => e.status === 'active').length,
+          finished: mine.filter((e) => e.status === 'done').length,
+          stopped: mine.filter((e) => e.status === 'stopped' || e.status === 'failed').length,
+        };
+      });
+
     const recurring = triggers.filter(
       (t) => t.kind === 'recurring_yearly' || t.kind === 'recurring_weekly',
     );
-    if (!recurring.length) return { sends: [], groups };
+    if (!recurring.length) return { sends: [], groups, followUps };
 
-    const sequences = await db.selectMany<{ id: string; name: string }>('sequences', {});
     const sequenceName = new Map(sequences.map((s) => [s.id, s.name]));
     const groupName = new Map(segments.map((s) => [s.id, s.name]));
 
@@ -917,7 +987,7 @@ export async function scheduleFor(orgId: string): Promise<ScheduleView> {
       timezone: t.timezone,
     }));
 
-    return { sends, groups };
+    return { sends, groups, followUps };
   });
 }
 
