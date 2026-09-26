@@ -468,6 +468,8 @@ function Kpi({
       <div className="kpi-foot">
         {delta === null ? (
           <span className="dim">{now === undefined ? 'Not recorded yet' : 'First reading'}</span>
+        ) : delta === 0 ? (
+          <span className="dim">No change</span>
         ) : (
           <span className={delta > 0 ? 'up' : delta < 0 ? 'down' : 'dim'}>
             {delta > 0 ? '▲' : delta < 0 ? '▼' : '•'} {formatValue(metric, Math.abs(delta))}

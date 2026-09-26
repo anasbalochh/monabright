@@ -209,3 +209,19 @@ describe('the spend cap has to span conversations', () => {
     expect(run.indexOf('spend_since_all')).toBeLessThan(run.indexOf("insert('agent_runs'"));
   });
 });
+
+describe('pace needs time between readings', () => {
+  it('two readings minutes apart say what changed, not how fast', async () => {
+    const { computeSignals } = await import('../packages/shared/src/insight.js');
+    const t = new Date('2026-09-26T09:30:00Z');
+    const signals = computeSignals(
+      [
+        { takenAt: t, metrics: { team_premium: 142000 } },
+        { takenAt: new Date(t.getTime() + 5 * 60 * 1000), metrics: { team_premium: 151500 } },
+      ],
+      [{ key: 'team_premium', label: 'Team premium', target: 250000, origin: 'agent' }],
+    );
+    expect(signals.some((s) => s.kind === 'pace')).toBe(false);
+    expect(signals.find((s) => s.kind === 'change')).toMatchObject({ delta: 9500 });
+  });
+});

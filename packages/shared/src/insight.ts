@@ -39,6 +39,8 @@ export interface RankedSignal {
 }
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+/** The shortest span between readings that a pace is worked out from. */
+const MIN_PACE_WEEKS = 3 / 7;
 
 /** Newest first. */
 function sortByRecency(snapshots: Snapshot[]): Snapshot[] {
@@ -113,7 +115,11 @@ function weeklyPace(sortedDesc: Snapshot[], key: string, windowWeeks = 4): numbe
   const oldest = inWindow[inWindow.length - 1] ?? withMetric[withMetric.length - 1];
 
   const weeks = (newest.takenAt.getTime() - oldest.takenAt.getTime()) / WEEK_MS;
-  if (weeks <= 0) return null;
+  // Two readings minutes apart are not a pace. Seen on a real dashboard: a
+  // correction typed straight after the first reading made a $9,500 change
+  // look like millions a week, and the target read "on track". Three days is
+  // the least that says anything about a week.
+  if (weeks < MIN_PACE_WEEKS) return null;
   return (newest.metrics[key]! - oldest.metrics[key]!) / weeks;
 }
 
