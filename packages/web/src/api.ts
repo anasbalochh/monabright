@@ -91,6 +91,8 @@ export interface DashboardView {
   signals: Signal[];
   targets: { key: string; label: string; target: number; deadline: string | null }[];
   snapshotCount: number;
+  /** Oldest first; for trend lines. Missing on an older server. */
+  readings?: { takenAt: string; metrics: Record<string, number> }[];
 }
 
 /** A send that comes round on a calendar, and how many people it reaches. */
@@ -138,6 +140,12 @@ export interface SessionView {
   }[];
   approved: Record<string, any> | null;
   plan: string[] | null;
+  /** Every message the plan will send, for the owner to read before approving. */
+  planMessages?: {
+    name: string;
+    channel: 'sms' | 'email';
+    steps: { day: number; audience: 'contact' | 'owner'; subject: string | null; body: string }[];
+  }[];
   built: Built | null;
   board: Board | null;
   /** Public URL of the lead capture form, once a build has published one. */
@@ -247,13 +255,13 @@ async function call<T>(path: string, body?: unknown): Promise<T> {
   if (res.status === 401 && tokens && !path.startsWith('/api/auth/') && (await renew())) {
     res = await send(path, body);
   }
-  const data = await res.json().catch(() => ({ error: res.statusText }));
+  const data = (await res.json().catch(() => ({ error: res.statusText }))) as { error?: string };
   if (!res.ok) {
     const err = new Error(data.error ?? `Request failed (${res.status})`) as Error & { status: number };
     err.status = res.status;
     throw err;
   }
-  return data as T;
+  return data as unknown as T;
 }
 
 /** Whether a failure means "sign in first", which the screen answers with a form. */

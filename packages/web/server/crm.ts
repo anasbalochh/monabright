@@ -397,6 +397,11 @@ export interface DashboardView {
   signals: ReturnType<typeof computeSignals>;
   targets: { key: string; label: string; target: number; deadline: string | null }[];
   snapshotCount: number;
+  /**
+   * The last dozen readings, oldest first, for the small trend lines on the
+   * overview. The readings as they were typed — no smoothing, no gaps filled.
+   */
+  readings: { takenAt: string; metrics: Record<string, number> }[];
 }
 
 export async function dashboardFor(orgId: string): Promise<DashboardView | null> {
@@ -441,6 +446,10 @@ export async function dashboardFor(orgId: string): Promise<DashboardView | null>
       ),
       targets,
       snapshotCount: snapshots.length,
+      readings: [...snapshots]
+        .sort((x, y) => String(x.taken_at).localeCompare(String(y.taken_at)))
+        .slice(-12)
+        .map((s) => ({ takenAt: s.taken_at, metrics: s.metrics })),
     };
   });
 }

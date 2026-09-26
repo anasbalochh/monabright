@@ -1,63 +1,67 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   api,
   type Appointment,
   type Board,
   type ConsentRecord,
   type DashboardView,
+  type Lead,
   type ScheduleView,
   type TeamMember,
 } from '../api.js';
+import { Drawer } from '../components/Drawer.js';
+import { Avatar, Icon, type IconName } from '../components/Icon.js';
 import { Appointments } from './Appointments.js';
-import { Dashboard } from './Dashboard.js';
+import { Dashboard, stageColor } from './Dashboard.js';
+import { ago } from './focus.js';
 import { Team } from './Team.js';
 
 /**
- * The lead board.
+ * The CRM the build made.
  *
  * The last screen, and the one that makes the promise concrete: the columns
  * are the stages of the pipeline that was actually built, not a layout written
  * here. If the Coach chose different stages for a different agent, this board
  * is different too, with no code change.
  *
- * Two seeded leads arrive with the build and are labelled as samples. An empty
- * grid teaches nothing on the first visit, and an unlabelled fake would be
- * worse than an empty one.
+ * Laid out as a CRM an agent would pay for: the overview first — where they
+ * stand, what to focus on — then the pipeline, the contacts, the meetings,
+ * what goes out on its own, and the team.
  */
-type Tab = 'board' | 'table' | 'schedule' | 'diary' | 'team' | 'dashboard';
+type Tab = 'overview' | 'board' | 'table' | 'diary' | 'schedule' | 'team';
+
+const NAV: { tab: Tab; label: string; icon: IconName; live?: boolean }[] = [
+  { tab: 'overview', label: 'Overview', icon: 'home', live: true },
+  { tab: 'board', label: 'Pipeline', icon: 'board' },
+  { tab: 'table', label: 'Contacts', icon: 'users' },
+  { tab: 'diary', label: 'Meetings', icon: 'calendar', live: true },
+  { tab: 'schedule', label: 'Automations', icon: 'bolt', live: true },
+  { tab: 'team', label: 'Team', icon: 'shield', live: true },
+];
 
 /** What each tab is, in the owner's words. */
 const HEADINGS: Record<Tab, { title: string; hint: (pipeline: string) => string }> = {
+  overview: { title: 'Overview', hint: () => '' },
   board: {
-    title: 'Lead tracking board',
-    hint: (p) => `The columns are the stages of “${p}” — the pipeline built from your conversation.`,
+    title: 'Pipeline',
+    hint: (p) => `The stages of “${p}” — built from your conversation. Drag a card to move it.`,
   },
-  table: {
-    title: 'Lead tracking board',
-    hint: (p) => `Everyone in “${p}”, in one list.`,
-  },
+  table: { title: 'Contacts', hint: (p) => `Everyone in “${p}”, and what each one agreed to.` },
+  diary: { title: 'Meetings', hint: () => 'What is booked, and which reminders have gone out.' },
   schedule: {
-    title: 'What goes out on its own',
+    title: 'Automations',
     hint: () => 'Sends that come round on a calendar, and how many people each one reaches today.',
   },
-  diary: {
-    title: 'Meetings',
-    hint: () => 'What is booked, and which reminders have gone out.',
-  },
-  team: {
-    title: 'Your team',
-    hint: () => 'Contract levels, licensing and CE — sorted by what needs you first.',
-  },
-  dashboard: {
-    title: 'Where you stand',
-    hint: () => 'Your own numbers, and what they say about the pace you are on.',
-  },
+  team: { title: 'Team', hint: () => 'Contract levels, licensing and CE — sorted by what needs you first.' },
 };
 
 export function Leads({
   board,
   busy,
   sessionId,
+  owner,
+  business,
+  formUrl,
   onAdd,
   onMove,
   onBack,
@@ -66,6 +70,10 @@ export function Leads({
   busy: boolean;
   /** Only live sessions have a schedule; demo mode has no database to read. */
   sessionId?: string;
+  owner?: string;
+  business?: string;
+  /** The public lead form, once the build has published one. */
+  formUrl?: string | null;
   onAdd(name: string, contact: string, agreed: { sms: boolean; email: boolean }): void;
   onMove(leadId: string, stage: string): void;
   onBack(): void;
@@ -80,69 +88,69 @@ export function Leads({
    * production — every follow-up for a hand-added lead refused no_consent.
    * Unticked by default: the owner has to assert it, not untick it.
    */
-  /** The name just added, highlighted until the next one. */
-  const [recent, setRecent] = useState<string | null>(null);
   const [agreedSms, setAgreedSms] = useState(false);
   const [agreedEmail, setAgreedEmail] = useState(false);
-  const [layout, setLayout] = useState<Tab>('board');
+  /** The name just added, highlighted until the next one. */
+  const [recent, setRecent] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [query, setQuery] = useState('');
+  const [layout, setLayout] = useState<Tab>(sessionId ? 'overview' : 'board');
   const [appointments, setAppointments] = useState<Appointment[] | null>(null);
   const [team, setTeam] = useState<TeamMember[] | null>(null);
   const [dashboard, setDashboard] = useState<DashboardView | null>(null);
   const [schedule, setSchedule] = useState<ScheduleView | null>(null);
   /**
-   * Whatever the open tab failed to load.
+   * Whatever each part failed to load, by part.
    *
-   * One piece of state for all of them, cleared when the tab changes. It used
-   * to be the Schedule tab's alone, which meant a roster or a dashboard that
-   * failed to load — "No dashboard was built" is the ordinary case — showed
-   * "Reading the dashboard…" for ever, with the reason sitting in a variable
-   * nothing rendered.
+   * The overview reads the dashboard and the roster together, and a build
+   * with no roster is ordinary — its error must not stand in for the
+   * dashboard's. "No dashboard was built" used to leave "Reading the
+   * dashboard…" on screen for ever, with the reason in a variable nothing
+   * rendered.
    */
-  const [loadError, setLoadError] = useState('');
+  const [errors, setErrors] = useState<Partial<Record<'schedule' | 'diary' | 'team' | 'dashboard', string>>>({});
+  const fail = (part: keyof typeof errors) => (e: Error) => setErrors((x) => ({ ...x, [part]: e.message }));
+  /** Drag and drop on the board: the card in the air, and the column under it. */
+  const [dragging, setDragging] = useState<string | null>(null);
+  const [over, setOver] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
 
-  /**
-   * Loaded when the tab is opened, not with the board.
-   *
-   * It costs a count over every contact for each group, and most visits to
-   * this screen are somebody adding a lead.
-   */
+  // Loaded when the tab that needs it is opened, not with the board: most
+  // visits to this screen are somebody adding a lead.
   useEffect(() => {
     if (layout !== 'schedule' || !sessionId || schedule) return;
-    api
-      .schedule(sessionId)
-      .then(setSchedule)
-      .catch((e: Error) => setLoadError(e.message));
+    api.schedule(sessionId).then(setSchedule).catch(fail('schedule'));
   }, [layout, sessionId, schedule]);
 
-  // The diary, on the same terms. Every action on it returns the whole list,
-  // so this only ever runs for the first look.
+  // Every action on the diary returns the whole list, so this only ever runs
+  // for the first look.
   useEffect(() => {
     if (layout !== 'diary' || !sessionId || appointments) return;
     api
       .appointments(sessionId)
       .then((r) => setAppointments(r.appointments))
-      .catch((e: Error) => setLoadError(e.message));
+      .catch(fail('diary'));
   }, [layout, sessionId, appointments]);
 
   useEffect(() => {
-    setLoadError('');
-  }, [layout]);
-
-  useEffect(() => {
-    if (layout !== 'team' || !sessionId || team) return;
+    if ((layout !== 'team' && layout !== 'overview') || !sessionId || team || errors.team) return;
     api
       .team(sessionId)
       .then((r) => setTeam(r.members))
-      .catch((e: Error) => setLoadError(e.message));
-  }, [layout, sessionId, team]);
+      .catch(fail('team'));
+  }, [layout, sessionId, team, errors.team]);
 
   useEffect(() => {
-    if (layout !== 'dashboard' || !sessionId || dashboard) return;
-    api
-      .dashboard(sessionId)
-      .then(setDashboard)
-      .catch((e: Error) => setLoadError(e.message));
-  }, [layout, sessionId, dashboard]);
+    if (layout !== 'overview' || !sessionId || dashboard || errors.dashboard) return;
+    api.dashboard(sessionId).then(setDashboard).catch(fail('dashboard'));
+  }, [layout, sessionId, dashboard, errors.dashboard]);
+
+  // "Saved" goes away on its own; the highlight on the card stays.
+  useEffect(() => {
+    if (!recent) return;
+    const t = setTimeout(() => setRecent((r) => (r === recent ? null : r)), 6000);
+    return () => clearTimeout(t);
+  }, [recent]);
 
   function add() {
     const n = name.trim();
@@ -152,10 +160,354 @@ export function Leads({
     setAgreedSms(false);
     setAgreedEmail(false);
     setRecent(n);
+    setAdding(false);
     onAdd(n, contact.trim(), { sms: agreedSms, email: agreedEmail });
   }
 
-  /**
+  /** The stage after this one, or null at the end of the pipeline. */
+  const next = (stage: string): string | null => {
+    const i = board.stages.indexOf(stage);
+    return i >= 0 && i < board.stages.length - 1 ? board.stages[i + 1]! : null;
+  };
+
+  const shown = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return q
+      ? board.leads.filter((l) => l.name.toLowerCase().includes(q) || l.contact.toLowerCase().includes(q))
+      : board.leads;
+  }, [board.leads, query]);
+
+  const drop = (stage: string, id: string) => {
+    const lead = board.leads.find((l) => l.id === id);
+    if (lead && lead.stage !== stage && !busy) onMove(id, stage);
+    setDragging(null);
+    setOver(null);
+  };
+
+  const justSaved = recent ? board.leads.find((l) => l.name === recent) : undefined;
+  const real = board.leads.filter((l) => !l.sample).length;
+  const tabs = NAV.filter((n) => !n.live || sessionId);
+
+  return (
+    <div className="crm">
+      <aside className="crm-side">
+        <div className="crm-org">
+          <span className="crm-mark">{(business ?? 'M').trim().charAt(0).toUpperCase()}</span>
+          <div>
+            <strong>{business ?? 'Your CRM'}</strong>
+            <span>{owner ?? 'Built by Monabright'}</span>
+          </div>
+        </div>
+
+        <nav className="crm-nav">
+          {tabs.map((n) => (
+            <button key={n.tab} className={layout === n.tab ? 'on' : ''} onClick={() => setLayout(n.tab)}>
+              <Icon name={n.icon} size={18} />
+              <span>{n.label}</span>
+              {n.tab === 'board' && <em>{real}</em>}
+            </button>
+          ))}
+        </nav>
+
+        <div className="crm-side-foot">
+          {formUrl && (
+            <div className="formlink">
+              <span>Your lead form</span>
+              <div>
+                <a href={formUrl} target="_blank" rel="noreferrer">
+                  Open
+                </a>
+                <button
+                  className="linkish"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(formUrl).then(() => {
+                      setCopied(true);
+                      setTimeout(() => setCopied(false), 2000);
+                    });
+                  }}
+                >
+                  {copied ? 'Copied' : 'Copy link'}
+                </button>
+              </div>
+            </div>
+          )}
+          <button className="crm-back" onClick={onBack}>
+            <Icon name="back" size={16} /> Back to the plan
+          </button>
+        </div>
+      </aside>
+
+      <main className="crm-main">
+        {layout !== 'overview' && (
+          <header className="crm-head">
+            <div>
+              <h1>{HEADINGS[layout].title}</h1>
+              <p className="hint">{HEADINGS[layout].hint(board.pipeline)}</p>
+            </div>
+            {(layout === 'board' || layout === 'table') && (
+              <label className="search">
+                <Icon name="search" size={16} />
+                <input value={query} placeholder="Search leads" onChange={(e) => setQuery(e.target.value)} />
+              </label>
+            )}
+            {(layout === 'board' || layout === 'table') && (
+              <button className="btn" onClick={() => setAdding(true)}>
+                <Icon name="plus" size={16} /> Add lead
+              </button>
+            )}
+          </header>
+        )}
+
+        {justSaved && (
+          <div className="toast" role="status">
+            <Icon name="check" size={16} /> <strong>{justSaved.name}</strong> saved in “{justSaved.stage}”.
+          </div>
+        )}
+
+        {layout === 'overview' && sessionId ? (
+          <>
+            <Dashboard
+              sessionId={sessionId}
+              view={dashboard}
+              error={errors.dashboard}
+              onChange={setDashboard}
+              board={board}
+              members={team}
+              owner={owner}
+              business={business}
+              onGo={(t) => setLayout(t)}
+            />
+            <button className="fab" onClick={() => setAdding(true)} aria-label="Add lead">
+              <Icon name="plus" size={20} /> Add lead
+            </button>
+          </>
+        ) : layout === 'board' ? (
+          <div className="kanban">
+            {board.stages.map((stage, i) => {
+              const inStage = shown.filter((l) => l.stage === stage);
+              return (
+                <section
+                  className={`lane ${over === stage ? 'over' : ''}`}
+                  key={stage}
+                  style={{ ['--c' as string]: stageColor(i) }}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    if (over !== stage) setOver(stage);
+                  }}
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget as Node)) setOver(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    drop(stage, e.dataTransfer.getData('text/plain'));
+                  }}
+                >
+                  <header>
+                    <span className="lane-dot" />
+                    <span className="lane-name">{stage}</span>
+                    <span className="lane-count">{inStage.length}</span>
+                  </header>
+                  <div className="lane-body">
+                    {inStage.length === 0 && <p className="lane-empty">{dragging ? 'Drop here' : 'Nothing here yet'}</p>}
+                    {inStage.map((lead) => (
+                      <LeadCard
+                        key={lead.id}
+                        lead={lead}
+                        fresh={Boolean(recent && lead.name === recent)}
+                        dragging={dragging === lead.id}
+                        onward={next(lead.stage)}
+                        busy={busy}
+                        onMove={onMove}
+                        onDrag={setDragging}
+                      />
+                    ))}
+                  </div>
+                </section>
+              );
+            })}
+          </div>
+        ) : layout === 'schedule' ? (
+          <Schedule view={schedule} error={errors.schedule ?? ''} />
+        ) : layout === 'diary' ? (
+          <div className="panelwrap">
+            <Appointments
+              sessionId={sessionId!}
+              leads={board.leads}
+              appointments={appointments}
+              error={errors.diary}
+              onChange={setAppointments}
+            />
+          </div>
+        ) : layout === 'team' ? (
+          <Team sessionId={sessionId!} members={team} error={errors.team} onChange={setTeam} />
+        ) : (
+          <section className="card">
+            <div className="tablewrap">
+              <table className="datatable">
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Contact</th>
+                    <th>Stage</th>
+                    <th>Can reach by</th>
+                    <th>Added</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {shown.map((lead) => (
+                    <tr key={lead.id} className={recent && lead.name === recent ? 'fresh' : ''}>
+                      <td>
+                        <div className="person">
+                          <Avatar name={lead.name} size={30} />
+                          <div>
+                            <strong>{lead.name}</strong>
+                            {lead.sample && <span className="sample">Sample</span>}
+                          </div>
+                        </div>
+                      </td>
+                      <td>{lead.contact || <span className="dim">—</span>}</td>
+                      <td>
+                        <span
+                          className="stagepill"
+                          style={{ ['--c' as string]: stageColor(board.stages.indexOf(lead.stage)) }}
+                        >
+                          {lead.stage}
+                        </span>
+                      </td>
+                      <td>{lead.consents ? <Consent records={lead.consents} /> : <span className="dim">—</span>}</td>
+                      <td className="dim">{ago(lead.createdAt)}</td>
+                    </tr>
+                  ))}
+                  {shown.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="dim center">
+                        {query ? 'Nobody matches that.' : 'No leads yet.'}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+      </main>
+
+      <Drawer
+        open={adding}
+        title="Add a lead"
+        subtitle={`They go into “${board.stages[0] ?? board.pipeline}”, and the follow-up for that stage starts.`}
+        onClose={() => setAdding(false)}
+      >
+        <div className="formgrid">
+          <label>
+            <span>Name</span>
+            <input
+              autoFocus
+              value={name}
+              placeholder="Who came in?"
+              onChange={(e) => setName(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && add()}
+            />
+          </label>
+          <label>
+            <span>Phone or email</span>
+            <input
+              value={contact}
+              placeholder="305-555-0142 or name@example.com"
+              onChange={(e) => setContact(e.target.value)}
+              onKeyDown={(e) => e.key === 'Enter' && add()}
+            />
+          </label>
+        </div>
+        <fieldset className="agreed">
+          <legend>They agreed to be contacted by</legend>
+          <label className="check">
+            <input type="checkbox" checked={agreedSms} onChange={(e) => setAgreedSms(e.target.checked)} />
+            <span>
+              <strong>Text</strong>
+              <em>Follow-up texts, with STOP to opt out</em>
+            </span>
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={agreedEmail} onChange={(e) => setAgreedEmail(e.target.checked)} />
+            <span>
+              <strong>Email</strong>
+              <em>Follow-up emails, with an unsubscribe link</em>
+            </span>
+          </label>
+          <p className="dim small">Tick only what they actually agreed to. Nothing is sent without it.</p>
+        </fieldset>
+        <div className="formactions">
+          <button className="btn" onClick={add} disabled={busy || !name.trim()}>
+            Add lead
+          </button>
+          <button className="btn plain" onClick={() => setAdding(false)}>
+            Cancel
+          </button>
+        </div>
+      </Drawer>
+    </div>
+  );
+}
+
+function LeadCard({
+  lead,
+  fresh,
+  dragging,
+  onward,
+  busy,
+  onMove,
+  onDrag,
+}: {
+  lead: Lead;
+  fresh: boolean;
+  dragging: boolean;
+  onward: string | null;
+  busy: boolean;
+  onMove(leadId: string, stage: string): void;
+  onDrag(id: string | null): void;
+}) {
+  const email = lead.contact.includes('@');
+  return (
+    <article
+      className={`kcard ${fresh ? 'fresh' : ''} ${dragging ? 'dragging' : ''}`}
+      draggable={!busy}
+      onDragStart={(e) => {
+        e.dataTransfer.setData('text/plain', lead.id);
+        e.dataTransfer.effectAllowed = 'move';
+        onDrag(lead.id);
+      }}
+      onDragEnd={() => onDrag(null)}
+    >
+      <div className="kcard-top">
+        <Avatar name={lead.name} size={34} />
+        <div className="kcard-id">
+          <strong>{lead.name}</strong>
+          {lead.contact ? (
+            <span>
+              <Icon name={email ? 'mail' : 'phone'} size={12} /> {lead.contact}
+            </span>
+          ) : (
+            <span className="dim">No contact info</span>
+          )}
+        </div>
+        {fresh && <span className="justadded">New</span>}
+        {lead.sample && <span className="sample">Sample</span>}
+      </div>
+      <div className="kcard-foot">
+        {lead.consents ? <Consent records={lead.consents} /> : <span />}
+        <span className="dim when">{ago(lead.createdAt)}</span>
+      </div>
+      {onward && (
+        <button className="kmove" disabled={busy} onClick={() => onMove(lead.id, onward)}>
+          Move to {onward} <Icon name="arrow" size={13} />
+        </button>
+      )}
+    </article>
+  );
+}
+
+/**
  * What this person agreed to.
  *
  * Shown on the card because it changes what you may do with them. A lead with
@@ -166,183 +518,12 @@ export function Leads({
 function Consent({ records }: { records: ConsentRecord[] }) {
   // By channel: a lead who agreed to email only was labelled "Texting OK".
   const granted = new Set(records.filter((r) => r.granted).map((r) => r.channel));
-  if (!granted.size) return <div className="noconsent">No consent yet — call only</div>;
-  const ok = [granted.has('sms') && 'Texting', granted.has('email') && 'Email'].filter(Boolean).join(' + ');
-  return <div className="hasconsent">{ok} OK</div>;
-}
-
-/** The stage after this one, or null at the end of the pipeline. */
-  const next = (stage: string): string | null => {
-    const i = board.stages.indexOf(stage);
-    return i >= 0 && i < board.stages.length - 1 ? board.stages[i + 1]! : null;
-  };
-
+  if (!granted.size) return <span className="consent none">Call only</span>;
   return (
-    <div className="board-screen">
-      <div className="board-head">
-        <div>
-          <h1>{HEADINGS[layout].title}</h1>
-          <p className="hint">{HEADINGS[layout].hint(board.pipeline)}</p>
-        </div>
-        <button className="btn plain small" onClick={onBack}>
-          Back
-        </button>
-      </div>
-
-      <div className="addlead">
-        <label>
-          <span>Name</span>
-          <input
-            value={name}
-            placeholder="Who came in?"
-            onChange={(e) => setName(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && add()}
-          />
-        </label>
-        <label>
-          <span>Contact info</span>
-          <input
-            value={contact}
-            placeholder="Email or phone"
-            onChange={(e) => setContact(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && add()}
-          />
-        </label>
-        <button className="btn" onClick={add} disabled={busy || !name.trim()}>
-          Add lead
-        </button>
-        <div className="agreed">
-          <span>They agreed to be contacted by:</span>
-          <label>
-            <input type="checkbox" checked={agreedSms} onChange={(e) => setAgreedSms(e.target.checked)} /> Text
-          </label>
-          <label>
-            <input type="checkbox" checked={agreedEmail} onChange={(e) => setAgreedEmail(e.target.checked)} /> Email
-          </label>
-          <span className="dim">Tick only what they actually agreed to. Follow-up never sends without it.</span>
-        </div>
-      </div>
-
-      {recent && board.leads.some((l) => l.name === recent) && (
-        <p className="addednote">
-          Saved: <strong>{recent}</strong> is in “{board.leads.find((l) => l.name === recent)!.stage}”.
-        </p>
-      )}
-
-      <div className="toggle">
-        <button className={layout === 'board' ? 'on' : ''} onClick={() => setLayout('board')}>
-          Board
-        </button>
-        <button className={layout === 'table' ? 'on' : ''} onClick={() => setLayout('table')}>
-          Table
-        </button>
-        {sessionId && (
-          <>
-            <button
-              className={layout === 'schedule' ? 'on' : ''}
-              onClick={() => setLayout('schedule')}
-            >
-              Schedule
-            </button>
-            <button className={layout === 'diary' ? 'on' : ''} onClick={() => setLayout('diary')}>
-              Meetings
-            </button>
-            <button className={layout === 'team' ? 'on' : ''} onClick={() => setLayout('team')}>
-              Team
-            </button>
-            <button
-              className={layout === 'dashboard' ? 'on' : ''}
-              onClick={() => setLayout('dashboard')}
-            >
-              Dashboard
-            </button>
-          </>
-        )}
-      </div>
-
-      {layout === 'board' ? (
-        <div className="columns">
-          {board.stages.map((stage) => {
-            const inStage = board.leads.filter((l) => l.stage === stage);
-            return (
-              <section className="column" key={stage}>
-                <header>
-                  <span className="stagename">{stage}</span>
-                  <span className="count">{inStage.length}</span>
-                </header>
-                {inStage.length === 0 && <p className="emptycol">Nothing here yet</p>}
-                {inStage.map((lead) => {
-                  const onward = next(lead.stage);
-                  return (
-                    <article className={`leadcard ${recent && lead.name === recent ? 'fresh' : ''}`} key={lead.id}>
-                      <div className="leadname">
-                        {lead.name}
-                        {recent && lead.name === recent && <span className="justadded">Just added</span>}
-                        {lead.sample && <span className="sample">Sample</span>}
-                      </div>
-                      {lead.contact && <div className="leadcontact">{lead.contact}</div>}
-                      {lead.consents && <Consent records={lead.consents} />}
-                      {onward && (
-                        <button
-                          className="advance"
-                          disabled={busy}
-                          onClick={() => onMove(lead.id, onward)}
-                        >
-                          Move to {onward} →
-                        </button>
-                      )}
-                    </article>
-                  );
-                })}
-              </section>
-            );
-          })}
-        </div>
-      ) : layout === 'schedule' ? (
-        <Schedule view={schedule} error={loadError} />
-      ) : layout === 'diary' ? (
-        <Appointments
-          sessionId={sessionId!}
-          leads={board.leads}
-          appointments={appointments}
-          error={loadError}
-          onChange={setAppointments}
-        />
-      ) : layout === 'team' ? (
-        <Team sessionId={sessionId!} members={team} error={loadError} onChange={setTeam} />
-      ) : layout === 'dashboard' ? (
-        <Dashboard sessionId={sessionId!} view={dashboard} error={loadError} onChange={setDashboard} />
-      ) : (
-        <table className="leadtable">
-          <thead>
-            <tr>
-              <th>Name</th>
-              <th>Contact</th>
-              <th>Stage</th>
-            </tr>
-          </thead>
-          <tbody>
-            {board.leads.map((lead) => (
-              <tr key={lead.id}>
-                <td>
-                  {lead.name}
-                  {lead.sample && <span className="sample">Sample</span>}
-                </td>
-                <td>{lead.contact || '—'}</td>
-                <td>{lead.stage}</td>
-              </tr>
-            ))}
-            {board.leads.length === 0 && (
-              <tr>
-                <td colSpan={3} className="emptycol">
-                  No leads yet.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      )}
-    </div>
+    <span className="consents">
+      {granted.has('sms') && <span className="consent ok">Text ✓</span>}
+      {granted.has('email') && <span className="consent ok">Email ✓</span>}
+    </span>
   );
 }
 
@@ -356,47 +537,67 @@ function Consent({ records }: { records: ConsentRecord[] }) {
  * can look at and say no to.
  */
 function Schedule({ view, error }: { view: ScheduleView | null; error: string }) {
-  if (error) return <p className="emptycol">{error}</p>;
-  if (!view) return <p className="emptycol">Reading the schedule…</p>;
+  if (error) return <div className="ov-note">{error}</div>;
+  if (!view) return <div className="ov-note">Reading the schedule…</div>;
 
   return (
-    <div className="schedule">
-      <h3>Sends that come round</h3>
-      {view.sends.length === 0 && (
-        <p className="emptycol">Nothing is on a schedule yet.</p>
-      )}
-      {view.sends.map((send) => (
-        <article className="leadcard" key={send.id}>
-          <div className="leadname">{send.name}</div>
-          <div className="leadcontact">
-            {send.when} · {send.timezone.split('/').pop()?.replace(/_/g, ' ')}
+    <div className="ov-grid two">
+      <section className="card">
+        <header className="card-head">
+          <h2>
+            <Icon name="bolt" size={16} /> Sends that come round
+          </h2>
+        </header>
+        {view.sends.length === 0 && (
+          <div className="empty">
+            <p>Nothing is on a calendar yet. Follow-ups that start when a lead arrives are on the plan.</p>
           </div>
-          <div className="leadcontact">Starts “{send.sequence}”</div>
-          {send.audience ? (
-            <div className="hasconsent">
-              {send.audience} · {send.reach} {send.reach === 1 ? 'person' : 'people'}
-            </div>
-          ) : (
-            // Said loudly on purpose. No group named means every contact, and
-            // for a business with a downline that is the owner's own agents.
-            <div className="noconsent">
-              Every contact you have · {send.reach} {send.reach === 1 ? 'person' : 'people'}
-            </div>
-          )}
-        </article>
-      ))}
+        )}
+        <ul className="rows">
+          {view.sends.map((send) => (
+            <li key={send.id}>
+              <div>
+                <strong>{send.name}</strong>
+                <span className="dim">
+                  {send.when} · {send.timezone.split('/').pop()?.replace(/_/g, ' ')} · starts “{send.sequence}”
+                </span>
+              </div>
+              {send.audience ? (
+                <span className="consent ok">
+                  {send.audience} · {send.reach}
+                </span>
+              ) : (
+                // Said loudly on purpose. No group named means every contact,
+                // and for a business with a downline that is the owner's own
+                // agents.
+                <span className="consent warn">Everyone · {send.reach}</span>
+              )}
+            </li>
+          ))}
+        </ul>
+      </section>
 
-      <h3>Groups</h3>
-      {view.groups.length === 0 && <p className="emptycol">No groups yet.</p>}
-      {view.groups.map((group) => (
-        <article className="leadcard" key={group.id}>
-          <div className="leadname">{group.name}</div>
-          <div className="leadcontact">{group.means}</div>
-          <div className="leadcontact">
-            {group.size} {group.size === 1 ? 'person' : 'people'} today
-          </div>
-        </article>
-      ))}
+      <section className="card">
+        <header className="card-head">
+          <h2>
+            <Icon name="users" size={16} /> Groups
+          </h2>
+        </header>
+        {view.groups.length === 0 && <p className="dim">No groups yet.</p>}
+        <ul className="rows">
+          {view.groups.map((group) => (
+            <li key={group.id}>
+              <div>
+                <strong>{group.name}</strong>
+                <span className="dim">{group.means}</span>
+              </div>
+              <span className="pill">
+                {group.size} {group.size === 1 ? 'person' : 'people'}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </section>
     </div>
   );
 }

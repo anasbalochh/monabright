@@ -423,10 +423,13 @@ export function App() {
         below the first row of stages could not be reached. Found by the owner.
       */}
       {screen === 'leads' && session?.board && (
-        <div className="page">
+        <div className="page crm-page">
         <Leads
           board={session.board}
           busy={busy}
+          owner={whoOwns(session)?.owner}
+          business={whoOwns(session)?.business}
+          formUrl={session.formUrl}
           // Live only: the schedule is read from the database, and demo mode
           // has none. Undefined here hides the tab rather than showing one
           // that would explain itself with an error.
@@ -439,4 +442,19 @@ export function App() {
       )}
     </div>
   );
+}
+
+/**
+ * Whose CRM it is, in the words the owner confirmed on the summary: the
+ * approved diagnosis first, the draft when nothing is approved yet. The
+ * business is shown as people say it, without the "LLC".
+ */
+function whoOwns(session: SessionView): { owner?: string; business?: string } | undefined {
+  const b = (session.approved?.business ?? session.draft?.business ?? {}) as Record<string, unknown>;
+  const owner = typeof b.contactName === 'string' && b.contactName.trim() ? b.contactName.trim() : undefined;
+  const legal = typeof b.legalName === 'string' && b.legalName.trim() ? b.legalName.trim() : undefined;
+  const business = legal
+    ?.replace(/[,\s]+(llc|l\.l\.c\.|inc\.?|incorporated|corp\.?|corporation|co\.?|ltd\.?|pllc|lp|llp)$/i, '')
+    .trim();
+  return { owner, business: business || legal };
 }
