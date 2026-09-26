@@ -164,3 +164,14 @@ describe('a follow-up is built from the template its name points to', () => {
     expect(seq.steps.every((s: any) => typeof s.waitHours === 'number')).toBe(true);
   });
 });
+
+describe('a dashboard asks for each number once', () => {
+  it('a target on a count replaces the metric that counts the same thing', async () => {
+    const { dashboardMetrics } = await import('../packages/agents/src/builder.js');
+    const out = dashboardMetrics(['policies_monthly', 'team_premium'], true);
+    expect(out).toContain('policies_monthly');
+    expect(out).not.toContain('policies_issued');
+    expect(out.filter((m) => m === 'team_premium')).toHaveLength(1);
+    expect(out).toContain('active_agents');
+  });
+});

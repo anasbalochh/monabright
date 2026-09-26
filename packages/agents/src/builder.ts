@@ -437,7 +437,15 @@ export function dashboardMetrics(targetKeys: string[], team: boolean): string[] 
   const base = team
     ? ['team_premium', 'policies_issued', 'appointments_set', 'active_agents', 'new_recruits', 'chargebacks']
     : ['new_leads', 'appointments_set', 'applications_submitted', 'policies_issued', 'premium_written'];
-  return [...new Set([...targetKeys, ...base])].slice(0, 12);
+  // One number per thing: a target on "policies_monthly" and a metric
+  // "policies_issued" asked the owner for the same count twice.
+  const covered = new Set(targetKeys.map(noun).filter(Boolean));
+  return [...new Set([...targetKeys, ...base.filter((m) => !covered.has(noun(m)))])].slice(0, 12);
+}
+
+/** What a metric counts, whatever it is called. */
+function noun(key: string): string {
+  return /polic|premium|appointment|lead|recruit|application|chargeback|agent/i.exec(key)?.[0]?.toLowerCase() ?? '';
 }
 
 export function submitPlanTool(
