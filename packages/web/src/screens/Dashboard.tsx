@@ -157,7 +157,8 @@ export function Dashboard({
         </section>
       )}
 
-      <div className="ov-grid">
+      <div className="ov-cols">
+        <div className="ov-col">
         <section className="card ov-target">
           <header className="card-head">
             <h2>
@@ -179,16 +180,28 @@ export function Dashboard({
               />
             ))
           ) : view?.targets.length ? (
-            <div className="empty">
-              <p>
-                Aiming at <strong>{view.targets[0]!.label}</strong>: {formatValue(view.targets[0]!.key, view.targets[0]!.target)}
-                {view.targets[0]!.deadline ? ` by ${readable(view.targets[0]!.deadline)}` : ''}.
-              </p>
-              <p className="dim">Record where you are and this shows how far along you are.</p>
+            <>
+              {view.targets.slice(0, 2).map((t) => (
+                <div className="standing standing-pending" key={t.key}>
+                  <div className="ring">
+                    <svg viewBox="0 0 128 128" aria-hidden="true">
+                      <circle cx="64" cy="64" r="52" className="ring-track" />
+                    </svg>
+                    <span className="ring-pct">—</span>
+                  </div>
+                  <div className="standing-text">
+                    <strong>{t.label}</strong>
+                    <span className="standing-num">
+                      <span className="dim">Target</span> {formatValue(t.key, t.target)}
+                    </span>
+                    <span className="dim">{t.deadline ? `By ${readable(t.deadline)} · ` : ''}No reading yet</span>
+                  </div>
+                </div>
+              ))}
               <button className="btn small" onClick={() => setRecording(true)}>
                 Record where you are
               </button>
-            </div>
+            </>
           ) : (
             <div className="empty">
               <p>No target yet, so there is nothing to measure against.</p>
@@ -201,36 +214,6 @@ export function Dashboard({
           )}
         </section>
 
-        <section className="card ov-focus">
-          <header className="card-head">
-            <h2>
-              <Icon name="alert" size={16} /> What to focus on
-            </h2>
-            <span className="pill">{needs}</span>
-          </header>
-          {focus.length === 0 ? (
-            <div className="empty">
-              <p>Nothing needs you right now.</p>
-            </div>
-          ) : (
-            <ol className="focus">
-              {focus.slice(0, 6).map((item, i) => (
-                <li key={i} className={`focus-${item.tone}`}>
-                  <span className="focus-dot" />
-                  <div>
-                    <strong>{item.title}</strong>
-                    <p>{item.detail}</p>
-                  </div>
-                  {item.go && (
-                    <button className="iconbtn" onClick={() => act(item)} aria-label="Go">
-                      <Icon name="arrow" size={16} />
-                    </button>
-                  )}
-                </li>
-              ))}
-            </ol>
-          )}
-        </section>
 
         <section className="card ov-pipe">
           <header className="card-head">
@@ -294,6 +277,39 @@ export function Dashboard({
                   </li>
                 ))}
             </ul>
+          )}
+        </section>
+
+        </div>
+        <div className="ov-col">
+        <section className="card ov-focus">
+          <header className="card-head">
+            <h2>
+              <Icon name="alert" size={16} /> What to focus on
+            </h2>
+            <span className="pill">{needs}</span>
+          </header>
+          {focus.length === 0 ? (
+            <div className="empty">
+              <p>Nothing needs you right now.</p>
+            </div>
+          ) : (
+            <ol className="focus">
+              {focus.slice(0, 6).map((item, i) => (
+                <li key={i} className={`focus-${item.tone}`}>
+                  <span className="focus-dot" />
+                  <div>
+                    <strong>{item.title}</strong>
+                    <p>{item.detail}</p>
+                  </div>
+                  {item.go && (
+                    <button className="iconbtn" onClick={() => act(item)} aria-label="Go">
+                      <Icon name="arrow" size={16} />
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ol>
           )}
         </section>
 
@@ -394,6 +410,7 @@ export function Dashboard({
             <p className="dim small">Readings are kept, never overwritten — a correction is a new reading.</p>
           </section>
         )}
+        </div>
       </div>
 
       <Drawer
