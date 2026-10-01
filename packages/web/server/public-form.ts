@@ -203,3 +203,24 @@ export async function submitPublicLead(
 
   return { ok: true };
 }
+
+/**
+ * The public key of the newest lead form this org has.
+ *
+ * The CRM's "Your lead form" link came from the form the current
+ * conversation built. A second build that added only a workflow had no
+ * form of its own, and the account's existing form disappeared from the
+ * sidebar.
+ */
+export async function latestFormKey(orgId: string): Promise<string | null> {
+  if (!orgId || !process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) return null;
+  const { data } = await admin()
+    .from('forms')
+    .select('public_key, created_at')
+    .eq('org_id', orgId)
+    .not('public_key', 'is', null)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+  return (data as { public_key?: string } | null)?.public_key ?? null;
+}

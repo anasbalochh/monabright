@@ -24,7 +24,7 @@ import { placeCall, voiceCompletion, voiceReady, voiceWebhook } from './voice.js
 import { endWebCall, grantWebCall, voiceWebReady, webCompletion, webWebhook } from './voice-web.js';
 import { cleanProfile, getProfile, saveProfile, seedDraft } from './profile.js';
 import { publishForm, renderForm, renderPublicForm, sessionForFormKey, submitLead } from './capture.js';
-import { publicFormByKey, submitPublicLead } from './public-form.js';
+import { latestFormKey, publicFormByKey, submitPublicLead } from './public-form.js';
 import { renderPolicy, renderPublishedPolicy } from './policy.js';
 import {
   everyOrg,
@@ -260,6 +260,7 @@ async function route(
     session.owner = allowed.identity.userId;
     session.stage = 'built';
     session.board = board;
+    session.formKey = (await latestFormKey(session.orgId).catch(() => null)) ?? undefined;
     return ok(view(session));
   }
 
@@ -578,6 +579,11 @@ async function route(
     if (identity.orgId !== session.orgId) {
       return { status: 403, body: { error: 'That belongs to a different account.' } };
     }
+  }
+
+  // The account's lead form, when this conversation did not build one itself.
+  if (session.mode === 'live' && !session.capture && !session.formKey && session.stage === 'built') {
+    session.formKey = (await latestFormKey(session.orgId).catch(() => null)) ?? undefined;
   }
 
   if (action === '' && method === 'GET') return ok(view(session));
@@ -1128,7 +1134,7 @@ function view(session: Session) {
     board: session.board ?? null,
     // The public URL for the form the build produced, so the owner can send
     // a real lead through it rather than take our word for it.
-    formUrl: session.capture ? `/f/${session.capture.key}` : null,
+    formUrl: session.capture ? `/f/${session.capture.key}` : session.formKey ? `/f/${session.formKey}` : null,
     runIds: session.runIds,
   };
 }

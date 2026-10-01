@@ -113,6 +113,8 @@ export interface Session {
    * alone does not open it; see routes.ts.
    */
   owner?: string;
+  /** The account's lead form key, when this conversation did not build one. */
+  formKey?: string;
   /** When it was last used. Expiry runs from here, not from createdAt. */
   touchedAt?: number;
   /** Vapi call id, when this conversation arrived by phone rather than typed. */
