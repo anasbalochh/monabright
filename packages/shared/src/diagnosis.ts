@@ -143,6 +143,8 @@ export const PainArea = z.enum([
   'team_tracking',
   /** New recruits go quiet in their first weeks and nobody notices in time. */
   'recruit_followup',
+  /** Clients drift after the sale and policies lapse in the first year. */
+  'client_retention',
   /** Back-office numbers re-keyed by hand, or not looked at at all. */
   'client_data',
 ]);
@@ -319,6 +321,12 @@ export const REMEDIES: Record<PainArea, Remedy> = {
   recruit_followup: {
     problem: 'New recruits go quiet and nobody notices in time',
     answer: 'An automatic check-in for new recruits',
+    needs: (r) => r.sequences.length > 0,
+    names: (r) => r.sequences.map((s) => `${s.name} (${s.stepCount} steps by ${s.channel})`),
+  },
+  client_retention: {
+    problem: 'Clients drift after the sale and policies lapse',
+    answer: 'A check-in for clients after their policy issues',
     needs: (r) => r.sequences.length > 0,
     names: (r) => r.sequences.map((s) => `${s.name} (${s.stepCount} steps by ${s.channel})`),
   },

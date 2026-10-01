@@ -170,9 +170,13 @@ export async function coachAccount(orgId: string, userId: string, sessionId: str
  * never asked of someone who said it last week.
  */
 export async function seedDraft(orgId: string, userId: string, draft: DiagnosisDraft): Promise<void> {
+  await seedBusiness(orgId, draft);
   const r = await row(orgId, userId);
   if (!r) return;
-  const facts = r.memory?.facts ?? {};
+  // Facts about the business carry over; the problems a past workflow
+  // answered do not. Seen: a client-retention handoff whose summary also
+  // listed last week's recruit problem, already built.
+  const { painPoints: _done, ...facts } = (r.memory?.facts ?? {}) as Record<string, unknown>;
   draft.merge(facts);
   const p = fromRow(r);
   const practice: Record<string, unknown> = {};
@@ -221,4 +225,47 @@ export async function remember(
     if (existing) await db.update('agent_profiles', existing.id, { memory: next, updated_at: now });
     else await db.insert('agent_profiles', { user_id: userId, memory: next });
   });
+}
+
+/**
+ * The business details the Builder already collected, for the next build.
+ *
+ * The Builder asks for legal name, address and contact details when it
+ * builds; asking again for the second workflow was a blank form for things
+ * the account already holds. Seeded into the notes the Builder works from —
+ * Sage never asks for them and is never told them.
+ */
+async function seedBusiness(orgId: string, draft: DiagnosisDraft): Promise<void> {
+  const org = await withOrg(orgId, (db) =>
+    db.selectOne<{
+      legal_name: string | null;
+      entity_type: string | null;
+      ein: string | null;
+      address_line1: string | null;
+      address_line2: string | null;
+      city: string | null;
+      state: string | null;
+      postal_code: string | null;
+      website: string | null;
+      contact_name: string | null;
+      contact_email: string | null;
+      contact_phone: string | null;
+    }>('orgs', {}),
+  ).catch(() => null);
+  if (!org?.legal_name) return;
+  const business: Record<string, unknown> = {
+    legalName: org.legal_name,
+    ...(org.entity_type ? { entityType: org.entity_type } : {}),
+    ...(org.ein ? { ein: org.ein } : {}),
+    ...(org.address_line1 ? { addressLine1: org.address_line1 } : {}),
+    ...(org.address_line2 ? { addressLine2: org.address_line2 } : {}),
+    ...(org.city ? { city: org.city } : {}),
+    ...(org.state ? { state: org.state } : {}),
+    ...(org.postal_code ? { postalCode: org.postal_code } : {}),
+    ...(org.website ? { website: org.website } : {}),
+    ...(org.contact_name ? { contactName: org.contact_name } : {}),
+    ...(org.contact_email ? { email: org.contact_email } : {}),
+    ...(org.contact_phone ? { phone: org.contact_phone } : {}),
+  };
+  draft.merge({ business });
 }

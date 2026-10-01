@@ -66,6 +66,7 @@ describe('the catalog can build what the brief asks for', () => {
       visibility: { dashboards: ['Where I stand'] },
       team_tracking: { trackTeam: true },
       recruit_followup: { sequences: [{ name: 'New recruit check-in', channel: 'sms', stepCount: 4 }] },
+      client_retention: { sequences: [{ name: 'First-year client check-in', channel: 'email', stepCount: 3 }] },
       client_data: { customFields: [{ key: 'k', label: 'L', kind: 'text' }] },
     };
     for (const area of PainArea.options) {
