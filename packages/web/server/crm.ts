@@ -966,6 +966,10 @@ export async function scheduleFor(orgId: string): Promise<ScheduleView> {
       {},
     );
     const enrollments = await db.selectMany<{ sequence_id: string; status: string }>('enrollments', {});
+    // A field shown by the label the owner reads, not the key it is stored under.
+    const fieldLabel = new Map(
+      (await db.selectMany<{ key: string; label: string }>('custom_fields', {})).map((f) => [f.key, f.label]),
+    );
     const firstStage = (
       await db.selectMany<{ name: string; position: number; pipeline_id: string }>('stages', {})
     ).sort((a, b) => a.position - b.position)[0]?.name;
@@ -985,7 +989,7 @@ export async function scheduleFor(orgId: string): Promise<ScheduleView> {
             : t.kind === 'birthday'
               ? 'On their birthday'
               : t.kind === 'date_field'
-                ? `From the date in “${(t.source_field ?? '').replace(/_/g, ' ')}”`
+                ? `From the date in “${fieldLabel.get(t.source_field ?? '') ?? (t.source_field ?? '').replace(/_/g, ' ')}”`
                 : 'On a calendar',
         );
         const mine = enrollments.filter((e) => e.sequence_id === s.id);

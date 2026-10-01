@@ -457,6 +457,8 @@ export function submitPlanTool(
   ownerPhone = '',
   /** The name exactly as the agent chose it for their workflows — used whole. */
   displayName = '',
+  /** The business's state, for the timezone a trigger and the quiet hours run in. */
+  ownerState = '',
 ): Tool {
   return {
     name: 'submit_plan',
@@ -504,6 +506,12 @@ export function submitPlanTool(
       for (const a of (input as { actions?: { actionId?: string; input?: unknown }[] })?.actions ?? []) {
         if (a?.actionId === 'consent.enable') {
           a.input = withCompliantWording((a.input ?? {}) as never, businessName);
+        }
+        // The business's own clock. Everything defaulted to New York, so a
+        // Texas agent's recruit check-in fired an hour early by their day.
+        if ((a?.actionId === 'trigger.create' || a?.actionId === 'notify.enable') && ownerState) {
+          const input = (a.input ?? {}) as { timezone?: string };
+          if (!input.timezone) a.input = { ...input, timezone: timezoneFor(ownerState) };
         }
         if (a?.actionId === 'dashboard.create') {
           const withTargets = targets.length
@@ -577,7 +585,10 @@ export function submitPlanTool(
             ((a.input as { steps?: { audience?: string }[] })?.steps ?? []).some((s) => s.audience === 'owner'),
         );
         if (alerts && ownerPhone && !actions.some((a) => a?.actionId === 'notify.enable')) {
-          actions.push({ actionId: 'notify.enable', input: { phone: ownerPhone } });
+          actions.push({
+            actionId: 'notify.enable',
+            input: { phone: ownerPhone, ...(ownerState ? { timezone: timezoneFor(ownerState) } : {}) },
+          });
         }
       }
       const parsed = BuildPlan.safeParse(input);
@@ -656,6 +667,7 @@ export async function planBuild(db: OrgDb, diagnosis: Diagnosis): Promise<PlanRe
         diagnosis.business.contactName ?? '',
         diagnosis.business.phone ?? '',
         diagnosis.handoff?.displayName ?? '',
+        diagnosis.business.state ?? '',
       ),
     ],
   });
@@ -688,4 +700,20 @@ export async function planBuild(db: OrgDb, diagnosis: Diagnosis): Promise<PlanRe
   const plan = submitted as BuildPlan;
   const preview = previewPlan(plan);
   return { ok: true, plan, preview: preview.lines, runId: result.runId };
+}
+
+/** A US state's timezone. Eastern where the state is not listed. */
+const STATE_ZONES: Record<string, string> = {
+  AL: 'America/Chicago', AR: 'America/Chicago', IL: 'America/Chicago', IA: 'America/Chicago',
+  KS: 'America/Chicago', LA: 'America/Chicago', MN: 'America/Chicago', MS: 'America/Chicago',
+  MO: 'America/Chicago', NE: 'America/Chicago', ND: 'America/Chicago', OK: 'America/Chicago',
+  SD: 'America/Chicago', TN: 'America/Chicago', TX: 'America/Chicago', WI: 'America/Chicago',
+  AZ: 'America/Phoenix', CO: 'America/Denver', ID: 'America/Boise', MT: 'America/Denver',
+  NM: 'America/Denver', UT: 'America/Denver', WY: 'America/Denver',
+  CA: 'America/Los_Angeles', NV: 'America/Los_Angeles', OR: 'America/Los_Angeles', WA: 'America/Los_Angeles',
+  AK: 'America/Anchorage', HI: 'Pacific/Honolulu',
+};
+
+export function timezoneFor(state: string): string {
+  return STATE_ZONES[state.trim().toUpperCase()] ?? 'America/New_York';
 }

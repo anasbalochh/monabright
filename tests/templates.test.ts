@@ -175,3 +175,26 @@ describe('a dashboard asks for each number once', () => {
     expect(out).toContain('active_agents');
   });
 });
+
+describe("a trigger runs on the business's own clock", () => {
+  it('a Texas business gets Central time on its triggers and owner alerts', async () => {
+    const { submitPlanTool, timezoneFor } = await import('../packages/agents/src/builder.js');
+    expect(timezoneFor('TX')).toBe('America/Chicago');
+    expect(timezoneFor('ca')).toBe('America/Los_Angeles');
+    expect(timezoneFor('')).toBe('America/New_York');
+    const requested = { pipelines: [], sequences: [{ name: 'New Recruit Check-In', channel: 'sms' as const, stepCount: 4 }], forms: [], dashboards: [], modules: [], trackTeam: false, customFields: [{ key: 'recruit_date', label: 'Recruit Date', kind: 'date' as const, options: [] }] };
+    let accepted: any = null;
+    await submitPlanTool((p) => (accepted = p), requested, 'Anas Test Financial LLC', [], 'Anas', '832-555-0199', 'Anas', 'TX').run({
+      actions: [
+        { actionId: 'consent.enable', input: {} },
+        { actionId: 'field.define', input: { key: 'recruit_date', label: 'Recruit Date', kind: 'date' } },
+        { actionId: 'sequence.create', input: { name: 'New Recruit Check-In', channel: 'sms', template: 'recruit_onboarding' } },
+        { actionId: 'trigger.create', input: { name: 'Check-in', kind: 'date_field', sourceField: 'recruit_date', sequenceName: 'New Recruit Check-In' } },
+      ],
+    });
+    const trigger = accepted?.actions.find((a: any) => a.actionId === 'trigger.create');
+    expect(trigger?.input.timezone).toBe('America/Chicago');
+    const notify = accepted?.actions.find((a: any) => a.actionId === 'notify.enable');
+    expect(notify?.input.timezone).toBe('America/Chicago');
+  });
+});
