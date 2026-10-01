@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import type { SessionView } from '../api.js';
+import { useEffect, useMemo, useState } from 'react';
+import { api, type SessionView } from '../api.js';
 
 interface Requested {
   pipelines: { name: string; stages: string[] }[];
@@ -85,6 +85,21 @@ export function Results({
     rationale: str(d.recommendation?.rationale),
     expectedOutcome: str(d.recommendation?.expectedOutcome),
   }));
+
+  // The sign-up profile fills what the conversation never had to ask: Sage
+  // does not ask for contract level or licensed states that are already on it.
+  useEffect(() => {
+    api
+      .profile()
+      .then(({ profile }) =>
+        setForm((f) => ({
+          ...f,
+          contractLevel: f.contractLevel || (profile.contractLevel ?? ''),
+          statesLicensed: f.statesLicensed || profile.statesLicensed.join(', '),
+        })),
+      )
+      .catch(() => {});
+  }, []);
 
   const set = (k: keyof Form) => (v: string) => setForm((f) => ({ ...f, [k]: v }));
 

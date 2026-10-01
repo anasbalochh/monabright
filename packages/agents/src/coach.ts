@@ -994,6 +994,12 @@ export function coachTools(
               if (!Object.keys(patch).length) return { ok: true, note: 'Already on their profile; nothing changed.' };
               await account.save(patch);
               Object.assign(account.profile, patch);
+              // Into this conversation's notes too, so the summary the Builder
+              // works from shows them — it was blank on the summary screen.
+              const practice: Record<string, unknown> = {};
+              if (patch.contractLevel) practice.contractLevel = patch.contractLevel;
+              if (patch.statesLicensed?.length) practice.statesLicensed = patch.statesLicensed;
+              if (Object.keys(practice).length) draft.merge({ practice });
               return { ok: true };
             },
           } satisfies Tool,
@@ -1443,13 +1449,17 @@ export async function judge(
             return { accepted: false, problems };
           }
 
-          // The core every client gets — see withCore().
+          // The core every client gets — see withCore(). Once, though: an
+          // agent who already has their CRM and hands Sage one new workflow
+          // was getting a second pipeline and a second lead form with it.
+          const hasCrm = Boolean(await db.selectOne('pipelines', {}).catch(() => null));
           submitted = {
             ...parsed.data,
             requested: withCore(parsed.data.requested, {
               hasTargets:
                 parsed.data.targets.length > 0 ||
                 Boolean((draft.get() as { goals?: { targets?: unknown[] } }).goals?.targets?.length),
+              hasCrm,
             }),
           };
           problems = [];

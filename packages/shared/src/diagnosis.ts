@@ -141,6 +141,8 @@ export const PainArea = z.enum([
   'visibility',
   /** Downline contract levels, licensing and CE tracked by memory. */
   'team_tracking',
+  /** New recruits go quiet in their first weeks and nobody notices in time. */
+  'recruit_followup',
   /** Back-office numbers re-keyed by hand, or not looked at at all. */
   'client_data',
 ]);
@@ -314,6 +316,12 @@ export const REMEDIES: Record<PainArea, Remedy> = {
     needs: (r) => r.dashboards.length > 0,
     names: (r) => r.dashboards,
   },
+  recruit_followup: {
+    problem: 'New recruits go quiet and nobody notices in time',
+    answer: 'An automatic check-in for new recruits',
+    needs: (r) => r.sequences.length > 0,
+    names: (r) => r.sequences.map((s) => `${s.name} (${s.stepCount} steps by ${s.channel})`),
+  },
   team_tracking: {
     problem: 'Contract levels, licensing and CE tracked by memory',
     answer: 'A team roster tracking contract level, licensing, CE and chargeback exposure',
@@ -422,8 +430,10 @@ export function distinctSequenceNames(requested: Requested): Requested {
  * Added to the summary, where the owner sees it and can remove it; never
  * forced past their choice.
  */
-export function withCore(requested: Requested, opts: { hasTargets: boolean }): Requested {
+export function withCore(requested: Requested, opts: { hasTargets: boolean; hasCrm?: boolean }): Requested {
   const out: Requested = { ...requested };
+  // An account that already has its CRM gets only what was asked for.
+  if (opts.hasCrm) return out;
   if (!out.pipelines.length) {
     out.pipelines = [{ name: 'Lead pipeline', stages: ['New lead', 'Contacted', 'Appointment set', 'Won', 'Lost'] }];
   }
