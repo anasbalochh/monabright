@@ -890,7 +890,10 @@ export function coachTools(
           } satisfies Tool,
         ]
       : []),
-    ...(account
+    // Each name tool is offered only while that name is unknown, or when the
+    // agent's last message is about a name. Offered every turn, it was called
+    // every turn — and its 'good to meet you' was what the agent saw.
+    ...(account && (!account.profile.preferredName || namesSomething(ownerSaid))
       ? [
           {
             name: 'save_preferred_name',
@@ -913,6 +916,10 @@ export function coachTools(
               return { ok: true };
             },
           } satisfies Tool,
+        ]
+      : []),
+    ...(account && (!account.profile.workflowDisplayName || namesSomething(ownerSaid))
+      ? [
           {
             name: 'save_workflow_display_name',
             description:
@@ -1501,4 +1508,9 @@ function withTemplateLength<T extends { name: string; channel: 'sms' | 'email'; 
   const id = templateFor(s.name, s.channel);
   const steps = id ? templateById(id)?.[s.channel] : undefined;
   return steps ? { ...s, stepCount: steps.length } : s;
+}
+
+/** Whether the agent's last message is about what they are called. */
+function namesSomething(ownerSaid: string[]): boolean {
+  return /\b(call me|my name|i go by|name is|use (my|the) name|sign (it|them) as|first name|full name)\b/i.test(ownerSaid.at(-1) ?? '');
 }

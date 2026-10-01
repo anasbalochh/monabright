@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { account, api, type AgentProfile, type SessionView } from '../api.js';
+import { api, type AgentProfile, type SessionView } from '../api.js';
 import { ProfileForm } from '../components/ProfileForm.js';
 import { ConfidenceDot, type Confidence } from '../components/Field.js';
 import { Sage, useNarrow, type OrbState } from '../components/Sage.js';
@@ -76,7 +76,10 @@ export function Talk({
   const [profile, setProfile] = useState<AgentProfile | null>(null);
   const [editing, setEditing] = useState(false);
   useEffect(() => {
-    if (!account.current()) return;
+    // Asked of the server rather than gated on the stored identity: a login
+    // saved before identities were stored has a token and no identity, and
+    // the panel showed nothing for a signed-in agent. Not signed in is a 401,
+    // which is simply no profile.
     api.profile().then((r) => setProfile(r.profile)).catch(() => {});
   }, []);
   const endRef = useRef<HTMLDivElement>(null);
@@ -248,7 +251,11 @@ export function Talk({
                     </li>
                   );
                 })}
-                {!profile && known === 0 && <li className="empty-known">Whatever you tell Sage, she keeps — you never have to say it twice.</li>}
+                {profileLines(profile).length === 0 && known === 0 && (
+                  <li className="empty-known">
+                    Nothing yet. Whatever you tell Sage, she keeps — you never have to say it twice.{profile ? " Or fill in your profile with Edit." : ""}
+                  </li>
+                )}
               </ul>
             )}
           </div>

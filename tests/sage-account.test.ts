@@ -118,3 +118,13 @@ describe('the sign-up profile form is checked, not trusted', () => {
     expect('phone' in out).toBe(false);
   });
 });
+
+describe('a name, once known, is not saved every turn', () => {
+  it('the name tools are only offered while the name is unknown, or when the agent talks about it', () => {
+    const known = account({ preferredName: 'Anas', workflowDisplayName: 'Anas' });
+    const names = (said: string[]) => coachTools(new DiagnosisDraft(), undefined, said, known).map((t) => t.name);
+    expect(names(['My recruits go quiet after two weeks.'])).not.toContain('save_preferred_name');
+    expect(names(['My recruits go quiet after two weeks.'])).not.toContain('save_workflow_display_name');
+    expect(names(['Actually, call me Anas B.'])).toContain('save_preferred_name');
+  });
+});

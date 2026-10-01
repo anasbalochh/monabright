@@ -691,3 +691,37 @@ describe('the judgement is one call', () => {
     expect(summaryReply(draft, 'voice')).toMatch(/every lead\. I've put/);
   });
 });
+
+describe('the words shown are the reply, not the greeting before it', () => {
+  it('of several record-only calls that speak, the last one is what the agent reads', async () => {
+    const { runAgent } = await import('../packages/agents/src/run.js');
+    const { db } = stubDb();
+    const out = await runAgent({
+      db,
+      task: 'coach.converse',
+      agent: 'coach',
+      system: 'test',
+      maxTurns: 3,
+      messages: [{ role: 'user', content: 'hi' }],
+      recordOnlyTools: ['save_preferred_name', 'update_diagnosis'],
+      create: (async (req: { model: string }) => ({
+        id: 'm1',
+        type: 'message',
+        role: 'assistant',
+        model: req.model,
+        content: [
+          { type: 'tool_use', id: 'a', name: 'save_preferred_name', input: { name: 'Anas', say: 'Good to meet you.' } },
+          { type: 'tool_use', id: 'b', name: 'update_diagnosis', input: { say: 'Six recruits at once is a lot to watch. Are you on WFG?' } },
+        ],
+        stop_reason: 'tool_use',
+        stop_sequence: null,
+        usage: { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      })) as never,
+      tools: [
+        { name: 'save_preferred_name', description: 'x', input_schema: { type: 'object' }, run: async () => ({ ok: true }) },
+        { name: 'update_diagnosis', description: 'x', input_schema: { type: 'object' }, run: async () => ({ ok: true }) },
+      ],
+    });
+    expect(out.text).toBe('Six recruits at once is a lot to watch. Are you on WFG?');
+  });
+});
