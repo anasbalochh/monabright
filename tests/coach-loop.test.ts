@@ -59,8 +59,8 @@ describe('what the conversation has covered', () => {
   });
 
   it('never tells it to ask about something already recorded', () => {
-    const draft = { business: { contactName: 'Tunde' }, practice: { yearsWriting: 6 } };
-    const note = briefing(draft, [assistant('What is your name?')], {
+    const draft = { practice: { yearsWriting: 6 } };
+    const note = briefing(draft, [assistant('How long have you been writing?')], {
       turnsTaken: 2,
       maxTurns: 24,
     });
@@ -69,16 +69,17 @@ describe('what the conversation has covered', () => {
     expect(note).toMatch(/do not ask again/i);
   });
 
-  it('winds the interview up when it has gone on long enough', () => {
+  it('is not a checklist: what is unknown is offered only if the conversation goes there', () => {
     const note = briefing({}, [assistant('How long have you been writing?')], {
       turnsTaken: 22,
       maxTurns: 24,
     });
-    expect(note).toMatch(/gone on long enough/i);
-    expect(note).toMatch(/complete_diagnosis/);
+    expect(note).toMatch(/never as a checklist/i);
+    expect(note).not.toMatch(/Ask about ONE of these/);
+    expect(note).not.toMatch(/gone on long enough/i);
   });
 
-  it('and tells it to finish when nothing is left open', () => {
+  it('never pushes a handoff just because everything is known', () => {
     const everything = {
       business: { contactName: 'T', legalName: 'T Financial', email: 'a@b.c', phone: '+1', street: '1 St', city: 'Plano', postalCode: '75024' },
       practice: { yearsWriting: 6, contractLevel: '85', statesLicensed: ['TX'], ceStatus: 'current', teamSize: 4, productsSold: ['IUL'] },
@@ -86,7 +87,7 @@ describe('what the conversation has covered', () => {
       operations: { currentTools: ['spreadsheet'], channels: ['sms'], booksAppointments: true, consentCaptured: true },
       goals: { twelveMonths: '150 cases' },
     };
-    expect(briefing(everything, [], { turnsTaken: 8, maxTurns: 24 })).toMatch(/complete_diagnosis now/);
+    expect(briefing(everything, [], { turnsTaken: 8, maxTurns: 24 })).not.toMatch(/complete_diagnosis now/);
   });
 });
 

@@ -455,6 +455,8 @@ export function submitPlanTool(
   targets: Diagnosis['goals']['targets'] = [],
   ownerName = '',
   ownerPhone = '',
+  /** The name exactly as the agent chose it for their workflows — used whole. */
+  displayName = '',
 ): Tool {
   return {
     name: 'submit_plan',
@@ -531,7 +533,7 @@ export function submitPlanTool(
             templateFor(seq.name ?? '', channel);
           if (id) {
             const steps = expandTemplate(id, channel, {
-              owner: ownerName.split(/\s+/)[0] || speakableBusiness(businessName),
+              owner: displayName.trim() || ownerName.split(/\s+/)[0] || speakableBusiness(businessName),
               business: speakableBusiness(businessName),
             })!;
             const { template: _t, ...rest } = seq;
@@ -653,6 +655,7 @@ export async function planBuild(db: OrgDb, diagnosis: Diagnosis): Promise<PlanRe
         diagnosis.goals?.targets ?? [],
         diagnosis.business.contactName ?? '',
         diagnosis.business.phone ?? '',
+        diagnosis.handoff?.displayName ?? '',
       ),
     ],
   });

@@ -293,7 +293,9 @@ describe('everything the Coach is asked to collect can actually be recorded', ()
     // decides what gets built; the conversation writing them too was wasted
     // output and a common cause of rejected patches.
     const owned = Object.keys(Diagnosis.shape).filter(
-      (k) => !['version', 'transcriptRef', 'recommendation', 'requested'].includes(k),
+      // business is the Workflow Builder's: Sage never collects a legal name,
+      // an email or a phone. handoff is written by the handoff itself.
+      (k) => !['version', 'transcriptRef', 'recommendation', 'requested', 'business', 'handoff'].includes(k),
     );
 
     const unrecordable = owned.filter((k) => !recordable.has(k));
@@ -318,10 +320,10 @@ describe('everything the Coach is asked to collect can actually be recorded', ()
     // Before the fix this failed as a unit and the name went with it.
     const patch = updatePatchSchema();
     const result = patch.safeParse({
-      business: { contactName: 'Marcus Hill' },
+      practice: { yearsWriting: 6 },
       operations: { currentTools: ['spreadsheet'] },
       goals: { twelveMonths: 'write 150 cases' },
-      confidence: { 'business.contactName': 'high' },
+      confidence: { 'practice.yearsWriting': 'high' },
     });
     expect(result.success).toBe(true);
   });
@@ -353,7 +355,8 @@ describe('the model is told the real field names', () => {
   });
 
   it('accepts the real names for the same facts', () => {
-    expect(patch().safeParse({ business: { contactName: 'Marcus Hill' } }).success).toBe(true);
+    // Contact details are not Sage's to record — the Builder collects them.
+    expect(patch().safeParse({ business: { contactName: 'Marcus Hill' } }).success).toBe(false);
     expect(patch().safeParse({ practice: { yearsWriting: 6, contractLevel: '85' } }).success).toBe(true);
     expect(patch().safeParse({ leadFlow: { monthlyVolume: 100 } }).success).toBe(true);
     expect(patch().safeParse({ operations: { currentTools: ['spreadsheet'] } }).success).toBe(true);

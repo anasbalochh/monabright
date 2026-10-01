@@ -34,15 +34,27 @@ describe('update_diagnosis keeps the good part of a patch', () => {
     const draft = new DiagnosisDraft();
     const out = (await update(draft).run({
       requested: { sequences: [{ name: 'x', channel: 'text', stepCount: 3 }] },
-      business: { contactName: 'Sara Mitchell' },
+      practice: { yearsWriting: 6 },
     })) as { ok: boolean };
     expect(out.ok).toBe(true);
-    expect((draft.get() as any).business.contactName).toBe('Sara Mitchell');
+    expect((draft.get() as any).practice.yearsWriting).toBe(6);
+  });
+
+  it('never records a phone, an email or a legal name — the Builder collects those', async () => {
+    const draft = new DiagnosisDraft();
+    const out = (await update(draft).run({
+      business: { phone: '713-555-0148', email: 'marcus@example.com', legalName: 'Reed Financial Group LLC' },
+      practice: { yearsWriting: 6 },
+    })) as { ok: boolean; notRecorded?: string[] };
+    expect(out.ok).toBe(true);
+    expect(out.notRecorded?.join(' ')).toMatch(/business/);
+    expect((draft.get() as any).business).toBeUndefined();
+    expect((draft.get() as any).practice.yearsWriting).toBe(6);
   });
 
   it('salvage names exactly what it dropped', () => {
-    const { value, dropped } = salvage({ practice: { yearsWriting: 'six' }, business: { contactName: 'Ann' } });
-    expect((value as any).business.contactName).toBe('Ann');
+    const { value, dropped } = salvage({ practice: { yearsWriting: 'six' }, leadFlow: { monthlyVolume: 40 } });
+    expect((value as any).leadFlow.monthlyVolume).toBe(40);
     expect(dropped.join(' ')).toMatch(/practice\.yearsWriting/);
   });
 });

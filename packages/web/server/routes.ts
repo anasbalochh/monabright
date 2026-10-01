@@ -22,6 +22,7 @@ import { readiness } from './ready.js';
 import { ModelUnavailable, SpendCapReached } from '@monabright/agents';
 import { placeCall, voiceCompletion, voiceReady, voiceWebhook } from './voice.js';
 import { endWebCall, grantWebCall, voiceWebReady, webCompletion, webWebhook } from './voice-web.js';
+import { cleanProfile, getProfile, saveProfile, seedDraft } from './profile.js';
 import { publishForm, renderForm, renderPublicForm, sessionForFormKey, submitLead } from './capture.js';
 import { publicFormByKey, submitPublicLead } from './public-form.js';
 import { renderPolicy, renderPublishedPolicy } from './policy.js';
@@ -231,6 +232,20 @@ async function route(
    * way to reach it. This opens a fresh session on their own org, already at
    * the built stage, and every CRM screen works through it unchanged.
    */
+  /**
+   * The sign-up profile: what Sage reads before the first word and never asks
+   * for again. Contract level, licensed states, WFG or not, building a team,
+   * and the name they want to be called. Never phone, email or legal name.
+   */
+  if (path === '/api/profile' && (method === 'GET' || method === 'POST')) {
+    if (!authReady().ok) return bad('Accounts are not configured on this server.', 409);
+    const allowed = await requires(headers, 'read');
+    if (!allowed.ok) return { status: allowed.status, body: { error: allowed.error } };
+    const { orgId, userId } = allowed.identity;
+    if (method === 'GET') return ok({ profile: await getProfile(orgId, userId) });
+    return ok({ profile: await saveProfile(orgId, userId, cleanProfile(body)) });
+  }
+
   if (path === '/api/workspace' && method === 'POST') {
     if (!authReady().ok) return bad('Accounts are not configured on this server.', 409);
     const allowed = await requires(headers, 'read');
@@ -497,7 +512,28 @@ async function route(
       return bad(`Live mode needs ${live.missing.join(', ')} in .env.local`, 409);
     }
     const mode = wanted ?? (live.ok ? 'live' : 'demo');
+
+    /**
+     * Sage talks to an agent with an account.
+     *
+     * The coach brief: she reads the sign-up profile before the first word,
+     * remembers the agent's name, and picks up where the last conversation
+     * left off. None of that exists for a stranger, so on a deployment with
+     * accounts a live conversation starts signed in — and starts in the
+     * agent's own workspace, so what gets built lands there.
+     */
+    let identity: { orgId: string; userId: string } | null = null;
+    if (mode === 'live' && authReady().ok) {
+      const allowed = await requires(headers, 'read');
+      if (!allowed.ok) return { status: allowed.status, body: { error: allowed.error } };
+      identity = allowed.identity;
+    }
     const session = createSession(mode, body?.channel === 'voice' ? 'voice' : 'text');
+    if (identity) {
+      session.orgId = identity.orgId;
+      session.owner = identity.userId;
+      await seedDraft(identity.orgId, identity.userId, session.draft);
+    }
 
     if (mode === 'demo') {
       session.history.push({ role: 'assistant', content: GREETING, at: Date.now() });
@@ -614,6 +650,11 @@ async function route(
       goals: goals as typeof parsed.data.goals,
       operations: operations as typeof parsed.data.operations,
       requested: distinctSequenceNames(parsed.data.requested),
+      // Sage's brief and the name workflows use are not on the summary form;
+      // they come from the conversation.
+      ...(parsed.data.handoff || (recorded as { handoff?: unknown }).handoff
+        ? { handoff: (parsed.data.handoff ?? (recorded as { handoff?: Diagnosis['handoff'] }).handoff) as Diagnosis['handoff'] }
+        : {}),
     };
     // A new approval means a new plan and a new build. The last build's
     // refusal is about a plan that no longer exists.

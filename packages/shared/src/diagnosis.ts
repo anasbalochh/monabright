@@ -209,6 +209,28 @@ export const Diagnosis = z.object({
   requested: Requested,
   /** field path -> confidence. Anything `assumed` is surfaced for approval. */
   confidence: z.record(z.string(), Confidence).default({}),
+  /**
+   * What Sage hands the Workflow Builder, beyond the facts.
+   *
+   * displayName is the name a workflow uses when it talks to the agent's
+   * leads and clients — asked once, at the first handoff. The brief is Sage's
+   * own account of the conversation: the problem, what was tried, the fix
+   * agreed, how urgent it is.
+   */
+  handoff: z
+    .object({
+      displayName: z.string().optional(),
+      brief: z
+        .object({
+          problem: z.string(),
+          tried: z.string().optional(),
+          fix: z.string(),
+          urgency: z.string().optional(),
+          context: z.string().optional(),
+        })
+        .optional(),
+    })
+    .optional(),
   transcriptRef: z.string().uuid().optional(),
 });
 

@@ -139,7 +139,25 @@ export function App() {
     }
   }
 
-  const start = (useVoice: boolean) =>
+  /**
+   * Sage talks to an agent with an account: she reads their profile before
+   * her first word and remembers them next time. So a live conversation
+   * starts signed in.
+   */
+  const start = (useVoice: boolean) => {
+    if (health?.authAvailable && health.mode === 'live' && !account.current()) {
+      askToSignIn(
+        'Sage is your coach, and she remembers you. Create an account — or log in — and she will already know your business.',
+        () => void begin(useVoice),
+        'landing',
+        'signup',
+      );
+      return;
+    }
+    return begin(useVoice);
+  };
+
+  const begin = (useVoice: boolean) =>
     guard(async () => {
       const mode: VoiceMode = useVoice
         ? health?.vapiWebAvailable

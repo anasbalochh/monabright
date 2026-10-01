@@ -289,7 +289,27 @@ async function signedIn(path: string, body: Record<string, string>): Promise<Ide
   return data.identity;
 }
 
+/**
+ * The sign-up profile: what Sage reads before the first word and never asks
+ * for again. Never phone, email or legal name.
+ */
+export interface AgentProfile {
+  preferredName: string | null;
+  workflowDisplayName: string | null;
+  isWfg: boolean | null;
+  agency: string | null;
+  country: string | null;
+  contractLevel: string | null;
+  statesLicensed: string[];
+  lifeLicensed: boolean | null;
+  buildingTeam: boolean | null;
+  teamSize: number | null;
+}
+
 export const api = {
+  profile: () => call<{ profile: AgentProfile }>('/api/profile'),
+  saveProfile: (profile: Partial<Record<keyof AgentProfile, unknown>>) =>
+    call<{ profile: AgentProfile }>('/api/profile', profile),
   health: () =>
     call<{
       mode: 'live' | 'demo';

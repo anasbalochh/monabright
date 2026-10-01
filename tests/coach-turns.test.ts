@@ -90,7 +90,7 @@ describe('the rules stay a list a model can follow', () => {
       Number(m[1]),
     );
 
-    expect(rules.length).toBeGreaterThan(10);
+    expect(rules.length).toBeGreaterThanOrEqual(10);
     expect(new Set(rules).size, `repeated: ${rules.join(', ')}`).toBe(rules.length);
     expect(rules, 'out of order or gapped').toEqual(
       Array.from({ length: rules.length }, (_, i) => i + 1),

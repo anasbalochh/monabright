@@ -3,6 +3,7 @@ import { planBuild, runCoachTurn, type DiagnosisDraft } from '@monabright/agents
 import { applyPlan } from '@monabright/blocks';
 import type { BuildPlan, Diagnosis } from '@monabright/shared';
 import type { Session } from './sessions.js';
+import { coachAccount, remember } from './profile.js';
 
 /**
  * Live mode.
@@ -83,14 +84,33 @@ export async function liveTurn(
   draft: DiagnosisDraft,
 ): Promise<{ reply: string; runId: string }> {
   await ensureLiveOrg(session.orgId);
-  return withOrg(session.orgId, async (db) => {
-    const result = await runCoachTurn(
-      { db, orgId: session.orgId, channel: session.channel },
+  // The agent, across every conversation: profile, names, memory. Only for a
+  // signed-in agent — an anonymous conversation has no account to remember.
+  const account = session.owner ? await coachAccount(session.orgId, session.owner, session.id) : undefined;
+  const result = await withOrg(session.orgId, async (db) =>
+    runCoachTurn(
+      { db, orgId: session.orgId, channel: session.channel, account },
       draft,
       session.history.map((t) => ({ role: t.role, content: t.content })),
-    );
-    return { reply: result.text, runId: result.runId };
-  });
+    ),
+  );
+  if (session.owner) {
+    // Remembered after every turn rather than at the end: a conversation
+    // simply stops when the agent closes the tab, and there is no "end".
+    try {
+      await remember(
+        session.orgId,
+        session.owner,
+        session.id,
+        session.createdAt,
+        [...session.history, { role: 'assistant' as const, content: result.text }].map((t) => ({ role: t.role, content: t.content })),
+        draft.get(),
+      );
+    } catch (err) {
+      console.error('could not remember the conversation:', err instanceof Error ? err.message : err);
+    }
+  }
+  return { reply: result.text, runId: result.runId };
 }
 
 export async function livePlan(

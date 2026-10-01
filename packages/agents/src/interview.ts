@@ -43,12 +43,6 @@ interface Topic {
  */
 const TOPICS: Topic[] = [
   {
-    id: 'who',
-    label: 'their name',
-    paths: ['business.contactName'],
-    asks: /\b(your name|who am i speaking|what should i call you)\b/i,
-  },
-  {
     id: 'experience',
     label: 'how long they have been writing and their contract level',
     paths: ['practice.yearsWriting', 'practice.contractLevel'],
@@ -132,24 +126,6 @@ const TOPICS: Topic[] = [
     label: 'whether the people they follow up have agreed to be contacted',
     paths: ['operations.consentCaptured', 'operations.consentHow'],
     asks: /\b(consent|opted? in|permission|agreed to be (contacted|texted)|compliance)\b/i,
-  },
-  {
-    id: 'entity',
-    label: 'their legal name and entity type',
-    paths: ['business.legalName', 'business.entityType'],
-    asks: /\b(legal (name|entity)|business name|sole prop\w*|llc|corporation|registered as)\b/i,
-  },
-  {
-    id: 'contact',
-    label: 'their email and mobile number',
-    paths: ['business.email', 'business.phone'],
-    asks: /\b(email|mobile|phone number|best number|reach you)\b/i,
-  },
-  {
-    id: 'address',
-    label: 'their registered address',
-    paths: ['business.addressLine1', 'business.city', 'business.postalCode'],
-    asks: /\b(address|street|zip|postal|where.*based|city)\b/i,
   },
 ];
 
@@ -285,23 +261,19 @@ export function briefing(
     );
   }
 
+  // Not a checklist. The agent leads; these are what would sharpen a
+  // workflow if the conversation goes there.
   if (state.wanted.length) {
-    const next = state.wanted.slice(0, 4);
     lines.push(
-      `Still open, most useful first: ${next.map((t) => t.label).join('; ')}.`,
-      `Ask about ONE of these. If their last message answered something else, record that first.`,
+      `Not known yet, and worth knowing only if the conversation goes there — never as a checklist: ` +
+        `${state.wanted.slice(0, 4).map((t) => t.label).join('; ')}.`,
+      `Follow what they bring up. If their last message told you something, record it.`,
       '',
     );
   }
 
-  if (left <= 4 && state.wanted.length) {
-    lines.push(
-      `This has gone on long enough. Ask at most ${left} more question${left === 1 ? '' : 's'}, ` +
-        `then call complete_diagnosis with what you hold.`,
-      '',
-    );
-  } else if (!state.wanted.length) {
-    lines.push('Nothing is open. Call complete_diagnosis now.', '');
+  if (left <= 0) {
+    lines.push('This conversation has run long. Wrap up warmly; offer a handoff only if a workflow was agreed.', '');
   }
 
   return lines.join('\n').trim();

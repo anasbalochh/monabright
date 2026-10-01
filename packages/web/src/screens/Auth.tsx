@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { api, type Identity } from '../api.js';
+import { ProfileForm } from '../components/ProfileForm.js';
 
 /**
  * Create an account, or sign in to one.
@@ -27,6 +28,8 @@ export function Auth({
   const [business, setBusiness] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Signed up, and now telling Sage about themselves — once, as a form. */
+  const [joined, setJoined] = useState<Identity | null>(null);
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -37,12 +40,30 @@ export function Auth({
         mode === 'signup'
           ? await api.signUp(email.trim(), password, business.trim())
           : await api.signIn(email.trim(), password);
-      onDone(identity);
+      if (mode === 'signup') setJoined(identity);
+      else onDone(identity);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
+  }
+
+  if (joined) {
+    return (
+      <div className="page">
+        <div className="wrap auth">
+          <div className="card">
+            <h2>Tell Sage about your business</h2>
+            <p className="sub">
+              Once, here, so your coach already knows you. Phone, email and legal details are not asked for — the
+              Builder collects those only when it builds something for you.
+            </p>
+            <ProfileForm submitLabel="Save and continue" onSaved={() => onDone(joined)} onSkip={() => onDone(joined)} />
+          </div>
+        </div>
+      </div>
+    );
   }
 
   return (

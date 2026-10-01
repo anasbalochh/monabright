@@ -301,9 +301,9 @@ export function Results({
         </div>
 
         <div className="card">
-          <h2>Business details</h2>
+          <h2>The Builder needs a few details</h2>
           <p className="sub">
-            These go to the carriers word for word. They must match your tax records exactly.
+            Sage never asks for these — the Builder does, now that something is being built. They go to the carriers word for word, so they must match your tax records exactly.
           </p>
           <div style={{ marginTop: 16 }}>
             <TextField label="Legal business name" value={form.legalName} confidence={confidence['business.legalName']} onChange={set('legalName')} />

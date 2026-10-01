@@ -662,14 +662,13 @@ describe('the Coach says and records in one call', () => {
   });
 });
 
-describe('what the owner types is taken as they mean it', () => {
-  it('a bare domain is recorded as their website', async () => {
+describe("business details are the Builder's", () => {
+  it('a website told to Sage is not recorded by her', async () => {
     const { DiagnosisDraft, coachTools } = await import('../packages/agents/src/coach.js');
     const draft = new DiagnosisDraft();
     const update = coachTools(draft).find((t) => t.name === 'update_diagnosis')!;
     const out = (await update.run({ business: { website: 'reedfinancialgroup.com' } })) as { notRecorded?: string[] };
-    expect(out.notRecorded).toBeUndefined();
-    expect((draft.get() as { business: { website: string } }).business.website).toBe('https://reedfinancialgroup.com');
+    expect(out.notRecorded?.join(' ')).toMatch(/business/);
   });
 });
 

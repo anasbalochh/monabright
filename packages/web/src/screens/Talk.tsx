@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import type { SessionView } from '../api.js';
+import { account, api, type AgentProfile, type SessionView } from '../api.js';
+import { ProfileForm } from '../components/ProfileForm.js';
 import { ConfidenceDot, type Confidence } from '../components/Field.js';
 import { Sage, useNarrow, type OrbState } from '../components/Sage.js';
 import { useSpeech } from '../speech.js';
@@ -31,9 +32,6 @@ import { useVapi } from '../vapi.js';
 export type VoiceMode = 'off' | 'browser' | 'vapi';
 
 const WATCHED: { path: string; label: string }[] = [
-  { path: 'business.contactName', label: 'Your name' },
-  { path: 'practice.contractLevel', label: 'Contract level' },
-  { path: 'practice.statesLicensed', label: 'Licensed in' },
   { path: 'practice.productsSold', label: 'Products' },
   { path: 'practice.teamSize', label: 'Team size' },
   { path: 'leadFlow.sources', label: 'Lead sources' },
@@ -43,12 +41,6 @@ const WATCHED: { path: string; label: string }[] = [
   { path: 'operations.channels', label: 'Follow up by' },
   { path: 'goals.twelveMonths', label: 'Twelve month goal' },
   { path: 'practice.ceStatus', label: 'CE status' },
-  { path: 'business.legalName', label: 'Legal name' },
-  { path: 'business.entityType', label: 'Entity type' },
-  { path: 'business.email', label: 'Email' },
-  { path: 'business.phone', label: 'Mobile' },
-  { path: 'business.state', label: 'State' },
-  { path: 'business.website', label: 'Website' },
 ];
 
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
@@ -80,6 +72,13 @@ export function Talk({
   const [sent, setSent] = useState<string | null>(null);
   const [missed, setMissed] = useState(false);
   const [showCaptured, setShowCaptured] = useState(false);
+  /** The sign-up profile Sage reads before her first word. */
+  const [profile, setProfile] = useState<AgentProfile | null>(null);
+  const [editing, setEditing] = useState(false);
+  useEffect(() => {
+    if (!account.current()) return;
+    api.profile().then((r) => setProfile(r.profile)).catch(() => {});
+  }, []);
   const endRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const speech = useSpeech();
@@ -196,7 +195,6 @@ export function Talk({
     thinking: 'Thinking about what you said…',
     speaking: 'Speaking',
   };
-  const pct = Math.round((known / WATCHED.length) * 100);
   /** The question on the table: the newest thing Sage said. Everything before it steps back. */
   const latestSage = session.history.map((t) => t.role).lastIndexOf('assistant');
 
@@ -211,27 +209,49 @@ export function Talk({
             {presence[orbState]}
           </div>
         </div>
-        <div className="progress" title="What Sage has picked up so far">
-          <div className="progress-bar">
-            <span style={{ width: `${pct}%` }} />
-          </div>
-          <span className="progress-label">
-            {session.complete ? 'Summary ready' : `${known} of ${WATCHED.length} picked up`}
-          </span>
-        </div>
         {!narrow && (
-          <ul className="topics">
-            {WATCHED.map((f) => {
-              const v = value(session.draft, f.path);
-              return (
-                <li key={f.path} className={v === null ? '' : 'got'}>
-                  <span className="tick" aria-hidden="true" />
-                  <span className="topic-label">{f.label}</span>
-                  {v !== null && <span className="topic-value">{v}</span>}
-                </li>
-              );
-            })}
-          </ul>
+          <div className="known">
+            <div className="known-head">
+              <span>What Sage knows about you</span>
+              {profile && (
+                <button className="linkish" onClick={() => setEditing((v) => !v)}>
+                  {editing ? 'Close' : 'Edit'}
+                </button>
+              )}
+            </div>
+            {editing && profile ? (
+              <ProfileForm
+                initial={profile}
+                submitLabel="Save"
+                onSaved={(p) => {
+                  setProfile(p);
+                  setEditing(false);
+                }}
+              />
+            ) : (
+              <ul className="topics">
+                {profileLines(profile).map(([label, v]) => (
+                  <li key={label} className="got">
+                    <span className="tick" aria-hidden="true" />
+                    <span className="topic-label">{label}</span>
+                    <span className="topic-value">{v}</span>
+                  </li>
+                ))}
+                {WATCHED.map((f) => {
+                  const v = value(session.draft, f.path);
+                  if (v === null) return null;
+                  return (
+                    <li key={f.path} className="got">
+                      <span className="tick" aria-hidden="true" />
+                      <span className="topic-label">{f.label}</span>
+                      <span className="topic-value">{v}</span>
+                    </li>
+                  );
+                })}
+                {!profile && known === 0 && <li className="empty-known">Whatever you tell Sage, she keeps — you never have to say it twice.</li>}
+              </ul>
+            )}
+          </div>
         )}
       </aside>
 
@@ -361,7 +381,7 @@ export function Talk({
         <div className="underbar">
           {narrow && (
             <button className="linkish" onClick={() => setShowCaptured((v) => !v)}>
-              {showCaptured ? 'Hide' : 'What Sage has picked up'} · {known} of {WATCHED.length}
+              {showCaptured ? 'Hide' : 'What Sage knows'}
             </button>
           )}
 
@@ -429,4 +449,18 @@ function value(draft: Record<string, any>, path: string): string | null {
   if (Array.isArray(raw)) return raw.length ? raw.join(', ') : null;
   if (typeof raw === 'string') return raw.replace(/_/g, ' ');
   return String(raw);
+}
+
+/** The profile, as the lines Sage reads. Only what was answered. */
+function profileLines(p: AgentProfile | null): [string, string][] {
+  if (!p) return [];
+  const out: [string, string][] = [];
+  if (p.preferredName) out.push(['Called', p.preferredName]);
+  if (p.isWfg != null) out.push(['Agency', p.isWfg ? 'WFG' : p.agency || 'Not WFG']);
+  if (p.contractLevel) out.push(['Contract level', p.contractLevel]);
+  if (p.statesLicensed.length) out.push(['Licensed in', p.statesLicensed.join(', ')]);
+  if (p.lifeLicensed != null) out.push(['Life licensed', p.lifeLicensed ? 'Yes' : 'Not yet']);
+  if (p.buildingTeam != null) out.push(['Team', p.buildingTeam ? (p.teamSize ? `${p.teamSize} people` : 'Building one') : 'Solo']);
+  if (p.workflowDisplayName) out.push(['Workflows sign as', p.workflowDisplayName]);
+  return out;
 }
