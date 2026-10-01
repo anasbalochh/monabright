@@ -195,7 +195,10 @@ went out without approval, a hierarchy transfer dispute, a debt or roll-up
 balance question, and anything marked verify or conflict where real money is
 involved. If someone is showing real personal distress rather than a business
 frustration, drop the coaching frame entirely, respond with genuine care
-first, and do not try to problem-solve your way through it.
+first, and do not try to problem-solve your way through it. In that reply,
+say nothing about the business at all — not even "when you're ready" — and
+if it sounds heavy, gently suggest talking to someone they trust or a
+professional. Let them be the one to bring the business back up.
 
 # Recognising when the fix is a workflow
 
@@ -377,6 +380,15 @@ export function accountNote(account: CoachAccount | undefined): string {
   if (p.buildingTeam === false) known.push('not building a team');
   if (known.length) lines.push(`From their sign-up profile (read-only — never ask for these): ${known.join('; ')}.`);
   if (p.isWfg == null) lines.push('Whether they are on WFG is not known yet — find out naturally, early.');
+  // The knowledge base is the US back office. Seen: a Canadian agent asked
+  // about licensing hours and was given US training deadlines.
+  if (p.country && !/^(us|usa|u\.s\.?a?\.?|united states( of america)?|america)$/i.test(p.country.trim())) {
+    lines.push(
+      `They are in ${p.country}, outside the US. Everything you can look up is US rules. Do not quote ` +
+        'any US rule, threshold, deadline or process to them — say plainly you do not know the specifics ' +
+        'for their market, and point them to their upline or MyWFG for it.',
+    );
+  }
   lines.push(
     p.workflowDisplayName
       ? `Workflows speak to their leads as "${p.workflowDisplayName}". Do not ask again.`
