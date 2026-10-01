@@ -1313,7 +1313,10 @@ ${(Object.entries(REMEDIES) as [string, { problem: string; answer: string }][])
 
 Do not name a problem they did not describe, and do not pad the list. One or
 two real ones, with their own words as the evidence, is the honest output of a
-good conversation. Severity is theirs, not yours: 4 or 5 is something they
+good conversation. The evidence is a quote of what they said, first person as
+they said it ("they just stop replying after two weeks") — never a description
+of them in the third person, and never their name. The agent reads it back on
+their own summary. Severity is theirs, not yours: 4 or 5 is something they
 said was costing them, 1 or 2 is something they mentioned in passing.
 
 # How to decide
