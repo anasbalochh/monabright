@@ -16,6 +16,8 @@ import { Appointments } from "./Appointments.js";
 import { Dashboard, stageColor } from "./Dashboard.js";
 import { ago } from "./focus.js";
 import { Team } from "./Team.js";
+import { ProfileForm } from "../components/ProfileForm.js";
+import type { AgentProfile } from "../api.js";
 
 /**
  * The CRM the build made.
@@ -29,7 +31,7 @@ import { Team } from "./Team.js";
  * stand, what to focus on — then the pipeline, the contacts, the meetings,
  * what goes out on its own, and the team.
  */
-type Tab = "overview" | "board" | "table" | "diary" | "schedule" | "team";
+type Tab = "overview" | "board" | "table" | "diary" | "schedule" | "team" | "profile";
 
 const NAV: { tab: Tab; label: string; icon: IconName; live?: boolean }[] = [
   { tab: "overview", label: "Overview", icon: "home", live: true },
@@ -38,6 +40,7 @@ const NAV: { tab: Tab; label: string; icon: IconName; live?: boolean }[] = [
   { tab: "diary", label: "Meetings", icon: "calendar", live: true },
   { tab: "schedule", label: "Automations", icon: "bolt", live: true },
   { tab: "team", label: "Team", icon: "shield", live: true },
+  { tab: "profile", label: "Profile", icon: "users", live: true },
 ];
 
 /** What each tab is, in the owner's words. */
@@ -68,6 +71,11 @@ const HEADINGS: Record<
     title: "Team",
     hint: () =>
       "Contract levels, licensing and CE — sorted by what needs you first.",
+  },
+  profile: {
+    title: "Your profile",
+    hint: () =>
+      "What Sage reads before every conversation, so she never has to ask. Phone, email and legal details are not here — the Builder takes those when it builds.",
   },
 };
 
@@ -409,6 +417,8 @@ export function Leads({
               onChange={setAppointments}
             />
           </div>
+        ) : layout === "profile" ? (
+          <ProfilePage />
         ) : layout === "team" ? (
           <Team
             sessionId={sessionId!}
@@ -828,4 +838,40 @@ function offPipelineLabel(lead: Lead, fields: { key: string; label: string; kind
     ? raw
     : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
   return dated.label + ' · ' + when;
+}
+
+/**
+ * The sign-up profile, editable from the CRM.
+ *
+ * Sign-up asks for it once; an account made before that, or an agent whose
+ * level or states changed, needs somewhere to correct it. Not in the
+ * conversation screen: the coach brief keeps what Sage knows out of the chat.
+ */
+function ProfilePage() {
+  const [profile, setProfile] = useState<AgentProfile | null>(null);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
+  useEffect(() => {
+    api
+      .profile()
+      .then((r) => setProfile(r.profile))
+      .catch((e: Error) => setError(e.message));
+  }, []);
+  if (error) return <div className="ov-note">{error}</div>;
+  if (!profile) return <div className="ov-note">Reading your profile…</div>;
+  return (
+    <section className="card" style={{ maxWidth: 640 }}>
+      <ProfileForm
+        key={JSON.stringify(profile)}
+        initial={profile}
+        submitLabel="Save profile"
+        onSaved={(p) => {
+          setProfile(p);
+          setSaved(true);
+          setTimeout(() => setSaved(false), 2500);
+        }}
+      />
+      {saved && <p className="hasconsent" style={{ marginTop: 10 }}>Saved. Sage will use this from your next message.</p>}
+    </section>
+  );
 }
