@@ -378,7 +378,7 @@ describe('after the summary is written', () => {
     );
     expect(note).toMatch(/call complete_diagnosis/);
     expect(note).toMatch(/Never say something was changed/);
-    expect(note).toMatch(/Do not ask any more interview questions/);
+    expect(note).toMatch(/already been handed to the Builder/);
   });
 
   it('carrier registration is refused when no text follow-up was asked for', async () => {

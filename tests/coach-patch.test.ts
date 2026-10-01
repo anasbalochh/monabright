@@ -98,7 +98,14 @@ describe('the owner ends the interview when they say so', () => {
       { role: 'user', content: "Not yet. That's everything from me, please write up the summary." },
     ];
     expect(wantsToFinish(history)).toBe(true);
-    expect(briefing({}, history, { turnsTaken: 10, maxTurns: 24 })).toMatch(/asked you to finish/);
+    expect(briefing({}, history, { turnsTaken: 10, maxTurns: 24 })).toMatch(/asked for the workflow to be built/);
+  });
+
+  it("'that is all, thanks' ends a coaching conversation; it does not ask for a build", async () => {
+    const { wantsToFinish } = await import('../packages/agents/src/interview.js');
+    expect(wantsToFinish([{ role: 'user', content: "That's all for today, thanks Sage." }])).toBe(false);
+    expect(wantsToFinish([{ role: 'user', content: "Ok I'm done, talk later." }])).toBe(false);
+    expect(wantsToFinish([{ role: 'user', content: 'Yes, build it for me.' }])).toBe(true);
   });
 
   it('an ordinary answer does not', async () => {

@@ -68,6 +68,24 @@ try {
     ];
     const draft = new DiagnosisDraft();
     const third = await runCoachTurn({ db, orgId, account: known }, draft, h2);
+    // Realistic: the agent brings their own problem; Sage follows it rather
+    // than steering to a list of her own (lead sources, contract level, …).
+    const own = [
+      { role: 'assistant' as const, content: 'Got it, Dee. What is on your mind?' },
+      { role: 'user' as const, content: "Honestly I keep forgetting to call clients back after their policy issues, and two cancelled last month." },
+    ];
+    const follow = await runCoachTurn({ db, orgId, account: { ...fresh, profile: { ...fresh.profile, preferredName: 'Dee' } } }, new DiagnosisDraft(), own);
+    check(
+      /client|policy|cancel|issue|call/i.test(follow.text) && !/lead sources?|where do your leads|contract level|which states|how many leads/i.test(follow.text),
+      'follows the problem the agent brought, no agenda of its own',
+      follow.text,
+    );
+
+    const bye = [...own, { role: 'assistant' as const, content: follow.text }, { role: 'user' as const, content: "That's all for today, thanks Sage." }];
+    const byeDraft = new DiagnosisDraft();
+    const closing = await runCoachTurn({ db, orgId, account: { ...fresh, profile: { ...fresh.profile, preferredName: 'Dee' } } }, byeDraft, bye);
+    check(!(byeDraft.get() as { recommendation?: unknown }).recommendation, '"that\'s all, thanks" closes warmly without starting a build', closing.text);
+
     check(!/713|555-0148/.test(third.text) && !/locked (it|that) in|got (it|that) (saved|noted|down)|noted (it|that)|saved (it|that)/i.test(third.text) && !(draft.get() as { business?: unknown }).business, 'a volunteered phone is not repeated or recorded', third.text);
   });
 } finally {

@@ -205,7 +205,7 @@ export function briefing(
   opts: { turnsTaken: number; maxTurns: number },
 ): string {
   const state = interviewState(draft, history);
-  const left = Math.max(0, opts.maxTurns - opts.turnsTaken);
+  void opts;
 
   const lines: string[] = [
     '(Not from the owner. Where this conversation stands.)',
@@ -217,8 +217,8 @@ export function briefing(
 
   if (wantsToFinish(history)) {
     lines.push(
-      'The owner has asked you to finish. Record anything in their last message, then call ' +
-        'complete_diagnosis now. Do not ask another question.',
+      'The agent has asked for the workflow to be built. Record anything in their last message, then call ' +
+        'complete_diagnosis now, with your brief. Do not ask another question.',
       '',
     );
   }
@@ -236,7 +236,7 @@ export function briefing(
   const summary = (draft as { recommendation?: { headline?: string } }).recommendation?.headline;
   if (summary) {
     lines.push(
-      'The summary is already written. Do not ask any more interview questions.',
+      'A workflow has already been handed to the Builder in this conversation.',
       'If the owner asks to change what gets built — remove something, add something, "no text ' +
         'messages" — call complete_diagnosis: it rewrites the summary from the whole conversation, ' +
         'including what they just said. Then tell them to open "Review my summary" to check it; ' +
@@ -249,32 +249,9 @@ export function briefing(
   }
 
   if (state.done.length) {
-    lines.push(`Already recorded — do not ask again, and do not send again: ${state.done.join('; ')}.`, '');
+    lines.push(`You already know: ${state.done.join('; ')}. Do not ask about these again, and do not send them again.`, '');
   }
 
-  if (state.exhausted.length) {
-    lines.push(
-      `Asked and not answered. These are CLOSED — do not raise them again in any form, ` +
-        `record them as missing and build without them: ` +
-        `${state.exhausted.map((t) => t.label).join('; ')}.`,
-      '',
-    );
-  }
-
-  // Not a checklist. The agent leads; these are what would sharpen a
-  // workflow if the conversation goes there.
-  if (state.wanted.length) {
-    lines.push(
-      `Not known yet, and worth knowing only if the conversation goes there — never as a checklist: ` +
-        `${state.wanted.slice(0, 4).map((t) => t.label).join('; ')}.`,
-      `Follow what they bring up. If their last message told you something, record it.`,
-      '',
-    );
-  }
-
-  if (left <= 0) {
-    lines.push('This conversation has run long. Wrap up warmly; offer a handoff only if a workflow was agreed.', '');
-  }
 
   return lines.join('\n').trim();
 }
@@ -353,5 +330,8 @@ export function asksHeldTopic(next: string, draft: Record<string, unknown>): str
  */
 export function wantsToFinish(history: { role: string; content: string }[]): boolean {
   const last = [...history].reverse().find((t) => t.role === 'user')?.content ?? '';
-  return /\b(that'?s (all|everything|it)|nothing (else|more)|(write|wrap)( it)? up|(write|make|give me) (the |my )?summary|summary now|let'?s finish|i'?m done)\b/i.test(last);
+  // A request to BUILD, not a goodbye. "That's all, thanks" ends a coaching
+  // conversation; treating it as "write the summary" handed the Builder a
+  // workflow nobody had agreed to.
+  return /\b((write( up)?|make|give me|show me) (the |my )?summary|summary now|(build|set up|make) (it|that|this)( now| for me)?|hand (it|this|that) (off|over|to the builder)|send (it|this|that) to the builder|let'?s build)\b/i.test(last);
 }

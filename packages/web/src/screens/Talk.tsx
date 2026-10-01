@@ -401,16 +401,20 @@ export function Talk({
 
           <span className="spacer" />
 
-          <button
-            className={session.complete ? 'btn small' : 'linkish'}
-            onClick={() => {
-              if (voice === 'vapi') onVoiceChange('off');
-              onReview();
-            }}
-            disabled={session.history.length < 2}
-          >
-            {session.complete ? 'Review my summary' : 'Skip to summary'}
-          </button>
+          {/* Only once Sage has handed a workflow off. There is no interview
+              to skip to the end of: a conversation may end with an answer and
+              nothing to build. */}
+          {session.complete && (
+            <button
+              className="btn small"
+              onClick={() => {
+                if (voice === 'vapi') onVoiceChange('off');
+                onReview();
+              }}
+            >
+              Review my summary
+            </button>
+          )}
         </div>
 
         {narrow && showCaptured && (

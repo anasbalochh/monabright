@@ -29,19 +29,22 @@ describe('the same thing is not said three times', () => {
      * the same leads — bought, called once, gone. Two questions the owner
      * never got asked.
      */
-    expect(prompt).toMatch(/SAY IT ONCE/);
+    expect(prompt).toMatch(/Say a thing once/);
     expect(prompt).toMatch(/do not restate it next turn in different words/i);
   });
 });
 
-describe('changing the subject is not announced', () => {
-  it('names the phrases that cost a turn', () => {
-    // "Let me ask this instead", "let me shift", "let me back up", "let me put
-    // it differently" — five turns in the measured run opened with one.
-    for (const phrase of ['Let me ask this instead', 'let me shift', 'let me back up', 'let me put it differently']) {
-      expect(prompt).toContain(phrase);
-    }
-    expect(prompt).toMatch(/Just\s+ask the new question/);
+describe('a coach, not an interview (the coach brief)', () => {
+  it('lets them lead, with no list of questions of its own', () => {
+    expect(prompt).toMatch(/This is not a checklist/);
+    expect(prompt).not.toMatch(/Ask, and stop/);
+    expect(prompt).not.toMatch(/Sharper versions of what you already ask/);
+    expect(prompt).not.toMatch(/What the build needs from you/);
+  });
+
+  it('carries no assumptions about the business of its own — facts come from the knowledge base', () => {
+    expect(prompt).not.toMatch(/most often underestimate/);
+    expect(prompt).toMatch(/You do not carry these facts in your head/);
   });
 });
 
@@ -90,7 +93,7 @@ describe('the rules stay a list a model can follow', () => {
       Number(m[1]),
     );
 
-    expect(rules.length).toBeGreaterThanOrEqual(10);
+    expect(rules.length).toBeGreaterThanOrEqual(7);
     expect(new Set(rules).size, `repeated: ${rules.join(', ')}`).toBe(rules.length);
     expect(rules, 'out of order or gapped').toEqual(
       Array.from({ length: rules.length }, (_, i) => i + 1),

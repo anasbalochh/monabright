@@ -54,8 +54,9 @@ describe('what the conversation has covered', () => {
     ];
     const note = briefing({}, history, { turnsTaken: 4, maxTurns: 24 });
 
-    expect(note).toMatch(/CLOSED/);
-    expect(note).toMatch(/do not raise them again/i);
+    // Not an interview: the note never hands Sage a list of things to ask.
+    expect(note).not.toMatch(/CLOSED/);
+    expect(note).not.toMatch(/Not known yet/);
   });
 
   it('never tells it to ask about something already recorded', () => {
@@ -65,8 +66,8 @@ describe('what the conversation has covered', () => {
       maxTurns: 24,
     });
 
-    expect(note).toMatch(/Already recorded/);
-    expect(note).toMatch(/do not ask again/i);
+    expect(note).toMatch(/You already know/);
+    expect(note).toMatch(/Do not ask about these again/);
   });
 
   it('is not a checklist: what is unknown is offered only if the conversation goes there', () => {
@@ -74,8 +75,8 @@ describe('what the conversation has covered', () => {
       turnsTaken: 22,
       maxTurns: 24,
     });
-    expect(note).toMatch(/never as a checklist/i);
     expect(note).not.toMatch(/Ask about ONE of these/);
+    expect(note).not.toMatch(/Not known yet/);
     expect(note).not.toMatch(/gone on long enough/i);
   });
 
