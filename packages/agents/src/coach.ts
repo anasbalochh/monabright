@@ -1607,7 +1607,7 @@ function namesSomething(ownerSaid: string[]): boolean {
   // A bare answer to "what should I call you?" ("Hasan Bhagola") is a name
   // too: two or three capitalised-or-not words and nothing else.
   return (
-    /\b(call me|my name|i go by|name is|use (my|the) name|sign (it|them) as|first name|full name|i'?m|i am|it'?s|this is)\b/i.test(last) ||
+    /\b(call me|my name|i go by|name is|use (my|the) name|sign (it|them) as|first name|full name|i'?m|i am|it'?s|this is|workflow name|change (the|my) name|signs? as|signed as)\b/i.test(last) ||
     /^\s*[a-z][a-z'-]+(\s+[a-z][a-z'-]+){0,2}\s*[.!]?\s*$/i.test(last)
   );
 }
