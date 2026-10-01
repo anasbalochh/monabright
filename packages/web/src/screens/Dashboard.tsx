@@ -109,7 +109,7 @@ export function Dashboard({
   const hour = new Date().getHours();
   const greeting = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
   const first = owner?.split(/\s+/)[0];
-  const leads = board.leads.filter((l) => !l.sample);
+  const leads = board.leads.filter((l) => !l.sample && l.onPipeline !== false);
   const thisWeek = leads.filter((l) => Date.now() - l.createdAt < 7 * 24 * 60 * 60 * 1000).length;
 
   return (

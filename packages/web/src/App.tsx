@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { account, api, needsSignIn, type Identity, type SessionView } from './api.js';
+import { account, api, needsSignIn, type AddOptions, type Identity, type SessionView } from './api.js';
 import { Auth } from './screens/Auth.js';
 import { Landing } from './screens/Landing.js';
 import { Talk, type VoiceMode } from './screens/Talk.js';
@@ -296,9 +296,9 @@ export function App() {
   };
 
   // The board is session state like everything else, so these just replace it.
-  const addLead = (name: string, contact: string, agreed: { sms: boolean; email: boolean }) =>
+  const addLead = (name: string, contact: string, agreed: { sms: boolean; email: boolean }, options?: AddOptions) =>
     guard(async () => {
-      const board = await api.addLead(session!.id, name, contact, agreed);
+      const board = await api.addLead(session!.id, name, contact, agreed, options);
       setSession({ ...session!, board });
     });
 

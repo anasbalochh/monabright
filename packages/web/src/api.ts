@@ -30,12 +30,30 @@ export interface Lead {
   sample: boolean;
   createdAt: number;
   consents?: ConsentRecord[];
+  /** False for someone on file but not on the sales pipeline — a recruit, say. */
+  onPipeline?: boolean;
+  custom?: Record<string, unknown>;
+}
+
+/** A field the build added to every contact, e.g. "Recruit Date". */
+export interface ContactField {
+  key: string;
+  label: string;
+  kind: 'text' | 'number' | 'date' | 'select' | 'boolean';
+  options: string[];
 }
 
 export interface Board {
   pipeline: string;
   stages: string[];
   leads: Lead[];
+  fields?: ContactField[];
+}
+
+/** What the add-lead drawer can say beyond a name and a number. */
+export interface AddOptions {
+  custom?: Record<string, string>;
+  onPipeline?: boolean;
 }
 
 /**
@@ -379,8 +397,8 @@ export const api = {
       `/api/sessions/${id}/mark`,
       { appointmentId, status },
     ),
-  addLead: (id: string, name: string, contact: string, agreed?: { sms: boolean; email: boolean }) =>
-    call<Board>(`/api/sessions/${id}/leads`, { name, contact, agreed }),
+  addLead: (id: string, name: string, contact: string, agreed?: { sms: boolean; email: boolean }, options?: AddOptions) =>
+    call<Board>(`/api/sessions/${id}/leads`, { name, contact, agreed, ...(options ?? {}) }),
   moveLead: (id: string, leadId: string, stage: string) =>
     call<Board>(`/api/sessions/${id}/move`, { leadId, stage }),
 

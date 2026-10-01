@@ -802,6 +802,8 @@ async function route(
         contact,
         source: 'manual',
         ...(consents.length ? { consents } : {}),
+        ...(body?.custom && typeof body.custom === 'object' ? { custom: body.custom as Record<string, unknown> } : {}),
+        ...(body?.onPipeline === false ? { onPipeline: false } : {}),
       });
       if (!added.ok) return bad(added.error, added.error === 'Nothing is built yet.' ? 409 : 400);
       const board = await boardFor(session.orgId);

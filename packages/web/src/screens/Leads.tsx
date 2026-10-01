@@ -5,6 +5,7 @@ import {
   type Board,
   type ConsentRecord,
   type DashboardView,
+  type AddOptions,
   type Lead,
   type ScheduleView,
   type TeamMember,
@@ -93,6 +94,7 @@ export function Leads({
     name: string,
     contact: string,
     agreed: { sms: boolean; email: boolean },
+    options?: AddOptions,
   ): void;
   onMove(leadId: string, stage: string): void;
   onBack(): void;
@@ -109,6 +111,11 @@ export function Leads({
    */
   const [agreedSms, setAgreedSms] = useState(false);
   const [agreedEmail, setAgreedEmail] = useState(false);
+  /** Values for fields the build added, e.g. a recruit date. */
+  const [custom, setCustom] = useState<Record<string, string>>({});
+  /** Off for a recruit or a client: on file, followed up from their own date, not the sales pipeline. */
+  const [onPipeline, setOnPipeline] = useState(true);
+  const fields = board.fields ?? [];
   /** The name just added, highlighted until the next one. */
   const [recent, setRecent] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
@@ -193,7 +200,13 @@ export function Leads({
     setAgreedEmail(false);
     setRecent(n);
     setAdding(false);
-    onAdd(n, contact.trim(), { sms: agreedSms, email: agreedEmail });
+    const values = Object.fromEntries(Object.entries(custom).filter(([, v]) => v.trim()));
+    onAdd(n, contact.trim(), { sms: agreedSms, email: agreedEmail }, {
+      ...(Object.keys(values).length ? { custom: values } : {}),
+      ...(onPipeline ? {} : { onPipeline: false }),
+    });
+    setCustom({});
+    setOnPipeline(true);
   }
 
   /** The stage after this one, or null at the end of the pipeline. */
@@ -223,7 +236,7 @@ export function Leads({
   const justSaved = recent
     ? board.leads.find((l) => l.name === recent)
     : undefined;
-  const real = board.leads.filter((l) => !l.sample).length;
+  const real = board.leads.filter((l) => !l.sample && l.onPipeline !== false).length;
   const tabs = NAV.filter((n) => !n.live || sessionId);
 
   return (
@@ -390,7 +403,7 @@ export function Leads({
           <div className="panelwrap">
             <Appointments
               sessionId={sessionId!}
-              leads={board.leads}
+              leads={board.leads.filter((l) => l.onPipeline !== false)}
               appointments={appointments}
               error={errors.diary}
               onChange={setAppointments}
@@ -435,16 +448,22 @@ export function Leads({
                       </td>
                       <td>{lead.contact || <span className="dim">—</span>}</td>
                       <td>
-                        <span
-                          className="stagepill"
-                          style={{
-                            ["--c" as string]: stageColor(
-                              board.stages.indexOf(lead.stage),
-                            ),
-                          }}
-                        >
-                          {lead.stage}
-                        </span>
+                        {lead.onPipeline === false ? (
+                          <span className="stagepill" style={{ ["--c" as string]: "oklch(52% 0.04 150)" }}>
+                            {offPipelineLabel(lead, fields)}
+                          </span>
+                        ) : (
+                          <span
+                            className="stagepill"
+                            style={{
+                              ["--c" as string]: stageColor(
+                                board.stages.indexOf(lead.stage),
+                              ),
+                            }}
+                          >
+                            {lead.stage}
+                          </span>
+                        )}
                       </td>
                       <td>
                         {lead.consents ? (
@@ -497,6 +516,41 @@ export function Leads({
             />
           </label>
         </div>
+        {fields.length > 0 && (
+          <div className="formgrid" style={{ marginTop: 14 }}>
+            {fields.map((f) => (
+              <label key={f.key}>
+                <span>{f.label}</span>
+                {f.kind === "select" && f.options.length ? (
+                  <select value={custom[f.key] ?? ""} onChange={(e) => setCustom({ ...custom, [f.key]: e.target.value })}>
+                    <option value="">—</option>
+                    {f.options.map((o) => (
+                      <option key={o}>{o}</option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type={f.kind === "date" ? "date" : f.kind === "number" ? "number" : "text"}
+                    value={custom[f.key] ?? ""}
+                    onChange={(e) => setCustom({ ...custom, [f.key]: e.target.value })}
+                  />
+                )}
+              </label>
+            ))}
+          </div>
+        )}
+        {fields.length > 0 && (
+          <label className="check" style={{ marginTop: 12 }}>
+            <input type="checkbox" checked={onPipeline} onChange={(e) => setOnPipeline(e.target.checked)} />
+            <span>
+              <strong>Put them on your sales pipeline</strong>
+              <em>
+                Untick for a recruit or a client: they are kept on file and their own follow-up starts from the
+                date above, without the “{board.stages[0] ?? "new lead"}” sales follow-up.
+              </em>
+            </span>
+          </label>
+        )}
         <fieldset className="agreed">
           <legend>They agreed to be contacted by</legend>
           <label className="check">
@@ -762,4 +816,16 @@ function Schedule({
       </div>
     </div>
   );
+}
+
+/** 'Recruit Date · Oct 1' for someone on file but not on the pipeline. */
+function offPipelineLabel(lead: Lead, fields: { key: string; label: string; kind: string }[]): string {
+  const dated = fields.find((f) => f.kind === 'date' && lead.custom?.[f.key]);
+  if (!dated) return 'Not on the pipeline';
+  const raw = String(lead.custom![dated.key]);
+  const d = new Date(raw + 'T00:00:00Z');
+  const when = Number.isNaN(d.getTime())
+    ? raw
+    : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  return dated.label + ' · ' + when;
 }

@@ -48,6 +48,18 @@ export interface Lead {
   createdAt: number;
   /** Absent on seeded samples; present on anyone who came through the form. */
   consents?: ConsentRecord[];
+  /** False for a contact who is not on the sales pipeline — a recruit, say. */
+  onPipeline?: boolean;
+  /** Values for the fields the build defined, e.g. { recruit_date: '2026-10-01' }. */
+  custom?: Record<string, unknown>;
+}
+
+/** A field the build added to every contact. */
+export interface ContactField {
+  key: string;
+  label: string;
+  kind: 'text' | 'number' | 'date' | 'select' | 'boolean';
+  options: string[];
 }
 
 /** The board, as it exists after a build. Stages come from the real pipeline. */
@@ -55,6 +67,8 @@ export interface Board {
   pipeline: string;
   stages: string[];
   leads: Lead[];
+  /** Fields the build added, so the owner can fill them in. */
+  fields?: ContactField[];
 }
 
 export interface Turn {

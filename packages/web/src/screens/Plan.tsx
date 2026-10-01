@@ -63,7 +63,7 @@ export function Plan({
                     {seq.steps.map((s, i) => (
                       <li key={i} className={s.audience === 'owner' ? 'to-owner' : ''}>
                         <span className="msgwhen">
-                          {s.day === 0 ? 'Right away' : `Day ${s.day}`} · {s.audience === 'owner' ? 'to your phone' : 'to the lead'}
+                          {s.day === 0 ? 'Right away' : `Day ${s.day}`} · {s.audience === 'owner' ? 'to your phone' : 'to them'}
                         </span>
                         {s.subject && <span className="msgsubject">{s.subject}</span>}
                         <span className="msgbody">{s.body}</span>

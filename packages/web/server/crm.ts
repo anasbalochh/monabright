@@ -1,7 +1,7 @@
 import { withOrg, type OrgDb } from '@monabright/db';
 import { resolveSegment, type SegmentFilters } from '@monabright/messaging';
 import { computeSignals } from '@monabright/shared';
-import type { Board, ConsentRecord, Lead } from './sessions.js';
+import type { Board, ConsentRecord, ContactField, Lead } from './sessions.js';
 
 /**
  * The CRM, reading and writing the database the build wrote to.
@@ -40,6 +40,7 @@ interface ContactRow {
   email: string | null;
   phone: string | null;
   created_at: string;
+  custom?: Record<string, unknown> | null;
 }
 interface OpportunityRow {
   id: string;
@@ -141,9 +142,36 @@ export async function boardFor(orgId: string): Promise<Board | null> {
         consents: consentsFor ?? [],
       });
     }
+    /**
+     * People who are not on the sales pipeline: a recruit added so their
+     * check-in starts, a client added for a birthday text. A workflow built on
+     * a date field reaches them through that field, and putting them on the
+     * pipeline would start the sales follow-up on them too.
+     */
+    const onBoard = new Set(opportunities.map((o) => o.contact_id));
+    for (const c of contacts) {
+      if (onBoard.has(c.id)) continue;
+      leads.push({
+        id: `contact:${c.id}`,
+        name: displayName(c),
+        contact: c.phone ?? c.email ?? '',
+        stage: '',
+        sample: false,
+        createdAt: new Date(c.created_at ?? Date.now()).getTime(),
+        consents: consentByContact.get(c.id) ?? [],
+        onPipeline: false,
+        custom: (c.custom ?? {}) as Record<string, unknown>,
+      });
+    }
     leads.sort((a, b) => b.createdAt - a.createdAt);
 
-    return { pipeline: pipeline.name, stages: stages.map((s) => s.name), leads };
+    const fieldRows = await db.selectMany<{ key: string; label: string; kind: ContactField['kind']; options: string[] | null }>(
+      'custom_fields',
+      {},
+    );
+    const fields = fieldRows.map((f) => ({ key: f.key, label: f.label, kind: f.kind, options: f.options ?? [] }));
+
+    return { pipeline: pipeline.name, stages: stages.map((s) => s.name), leads, fields };
   });
 }
 
@@ -165,6 +193,10 @@ export interface NewLead {
   source?: string;
   consents?: ConsentRecord[];
   meta?: { ip?: string; userAgent?: string };
+  /** Values for fields the build defined. Unknown keys and bad dates are dropped. */
+  custom?: Record<string, unknown>;
+  /** False puts them on file without starting the sales pipeline. */
+  onPipeline?: boolean;
 }
 
 /**
@@ -210,6 +242,7 @@ export async function addLead(
      * attached to it, and a second row would silently lose it.
      */
     const existing = phone ? await db.selectOne<ContactRow>('contacts', { phone }) : null;
+    const custom = await knownFields(db, lead.custom);
 
     const contactId =
       existing?.id ??
@@ -220,14 +253,21 @@ export async function addLead(
           phone,
           email,
           source: lead.source ?? 'manual',
+          ...(Object.keys(custom).length ? { custom } : {}),
         })
       ).id;
+    if (existing && Object.keys(custom).length) {
+      await db.update('contacts', existing.id, { custom: { ...((existing.custom ?? {}) as object), ...custom } });
+    }
 
-    const opportunity = await db.insert('opportunities', {
-      contact_id: contactId,
-      pipeline_id: pipeline.id,
-      stage_id: first.id,
-    });
+    const onPipeline = lead.onPipeline !== false;
+    const opportunity = onPipeline
+      ? await db.insert('opportunities', {
+          contact_id: contactId,
+          pipeline_id: pipeline.id,
+          stage_id: first.id,
+        })
+      : { id: `contact:${contactId}` };
 
     // Consent is append-only and belongs to the person, not the opportunity.
     if (lead.consents?.length) {
@@ -246,7 +286,7 @@ export async function addLead(
       );
     }
 
-    await startNewLead(db, first.name, contactId);
+    if (onPipeline) await startNewLead(db, first.name, contactId);
 
     return {
       ok: true as const,
@@ -254,10 +294,11 @@ export async function addLead(
         id: opportunity.id,
         name,
         contact: phone ?? email ?? raw,
-        stage: first.name,
+        stage: onPipeline ? first.name : '',
         sample: false,
         createdAt: Date.now(),
         ...(lead.consents?.length ? { consents: lead.consents } : {}),
+        ...(onPipeline ? {} : { onPipeline: false, custom }),
       } satisfies Lead,
     };
   });
@@ -1026,4 +1067,33 @@ export async function setTarget(
     if (!metrics.includes(key)) await db.update('dashboards', dashboard.id, { metrics: [...metrics, key] });
     return { ok: true as const };
   });
+}
+
+/**
+ * Values for fields the build defined, and nothing else.
+ *
+ * A date field is what a date trigger reads, so a date must be a real
+ * YYYY-MM-DD — the sweep skips anything it cannot parse, and a check-in that
+ * silently never starts is worse than a refusal here.
+ */
+async function knownFields(db: OrgDb, values: Record<string, unknown> | undefined): Promise<Record<string, unknown>> {
+  if (!values || !Object.keys(values).length) return {};
+  const defined = await db.selectMany<{ key: string; kind: string }>('custom_fields', {});
+  const out: Record<string, unknown> = {};
+  for (const f of defined) {
+    const v = values[f.key];
+    if (v === undefined || v === null || v === '') continue;
+    if (f.kind === 'date') {
+      const iso = String(v).slice(0, 10);
+      if (/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(iso) && !Number.isNaN(Date.parse(iso))) out[f.key] = iso;
+    } else if (f.kind === 'number') {
+      const n = Number(v);
+      if (Number.isFinite(n)) out[f.key] = n;
+    } else if (f.kind === 'boolean') {
+      out[f.key] = v === true || v === 'true' || v === 'yes';
+    } else {
+      out[f.key] = String(v).slice(0, 200);
+    }
+  }
+  return out;
 }
