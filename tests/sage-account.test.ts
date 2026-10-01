@@ -128,3 +128,20 @@ describe('a name, once known, is not saved every turn', () => {
     expect(names(['Actually, call me Anas B.'])).toContain('save_preferred_name');
   });
 });
+
+describe('a blank in the sign-up profile is filled from the conversation, once', () => {
+  it('saves whether they are on WFG, and never overwrites what they entered', async () => {
+    const acc = account({ preferredName: 'Anas', contractLevel: 'MD' });
+    const tool = coachTools(new DiagnosisDraft(), undefined, [], acc).find((t) => t.name === 'save_profile_fact')!;
+    expect(tool.description).toMatch(/on WFG or not/);
+    await tool.run({ isWfg: true, country: 'United States', contractLevel: 'SMD', statesLicensed: ['tx', 'Texas'] });
+    expect(acc.saved).toEqual([{ isWfg: true, country: 'United States', statesLicensed: ['TX'] }]);
+    expect(acc.profile.contractLevel).toBe('MD');
+    expect(accountNote(acc)).not.toMatch(/Whether they are on WFG is not known/);
+  });
+
+  it('is not offered once the profile is complete', () => {
+    const full = account({ isWfg: true, country: 'United States', contractLevel: 'SMD', statesLicensed: ['TX'] });
+    expect(coachTools(new DiagnosisDraft(), undefined, [], full).map((t) => t.name)).not.toContain('save_profile_fact');
+  });
+});

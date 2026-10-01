@@ -271,7 +271,9 @@ Everything above is who you are. This part is only how your tools work.
    legal name. These notes are all the Builder ever sees of the conversation.
 
 2. Names. save_preferred_name and save_workflow_display_name, each once, as
-   described above.
+   described above. And when they tell you something their sign-up profile
+   leaves blank — on WFG or not, country, contract level, licensed states —
+   save it with save_profile_fact, so you never ask again.
 
 3. Knowledge. Call knowledge_lookup before you state a rule, threshold,
    deadline, requirement or figure about how WFG works, and follow the status
@@ -337,7 +339,7 @@ export interface CoachAccount {
   /** Workflows already handed to the Builder, newest first. */
   handoffs: { at: string; headline: string }[];
   /** Writes a name back to the account. Called by Sage's two save tools. */
-  save(patch: { preferredName?: string; workflowDisplayName?: string }): Promise<void>;
+  save(patch: Partial<CoachAccount['profile']>): Promise<void>;
 }
 
 export interface CoachDeps {
@@ -943,6 +945,60 @@ export function coachTools(
           } satisfies Tool,
         ]
       : []),
+    /**
+     * A blank in the sign-up profile, filled from the conversation.
+     *
+     * The brief: if whether they are on WFG is not on the profile, find out
+     * early — and never ask again. Without somewhere to keep the answer it
+     * lived only in one conversation's transcript, and the next conversation
+     * asked again. Fills blanks only: what the agent entered is read-only.
+     */
+    ...(account && profileGaps(account).length
+      ? [
+          {
+            name: 'save_profile_fact',
+            description:
+              'They told you something their sign-up profile leaves blank: whether they are on WFG (and if ' +
+              'not, which agency), their country, contract level or licensed states. Saves it so you never ' +
+              `ask again. Only fills a blank. Blank now: ${profileGaps(account).join(', ')}.`,
+            input_schema: {
+              type: 'object',
+              properties: {
+                isWfg: { type: 'boolean' },
+                agency: { type: 'string' },
+                country: { type: 'string' },
+                contractLevel: { type: 'string' },
+                statesLicensed: { type: 'array', items: { type: 'string' }, description: 'Two-letter codes.' },
+                say: { type: 'string', description: 'What you say to them now, in the same call.' },
+              },
+            },
+            async run(input: unknown) {
+              const i = (input ?? {}) as {
+                isWfg?: unknown;
+                agency?: unknown;
+                country?: unknown;
+                contractLevel?: unknown;
+                statesLicensed?: unknown;
+              };
+              const p = account.profile;
+              const text = (v: unknown, max: number) => (typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null);
+              const patch: Partial<CoachAccount['profile']> = {};
+              if (p.isWfg == null && typeof i.isWfg === 'boolean') patch.isWfg = i.isWfg;
+              if (!p.agency && text(i.agency, 80)) patch.agency = text(i.agency, 80);
+              if (!p.country && text(i.country, 40)) patch.country = text(i.country, 40);
+              if (!p.contractLevel && text(i.contractLevel, 40)) patch.contractLevel = text(i.contractLevel, 40);
+              if (!p.statesLicensed?.length && Array.isArray(i.statesLicensed)) {
+                const states = i.statesLicensed.map((s) => String(s).trim().toUpperCase()).filter((s) => /^[A-Z]{2}$/.test(s));
+                if (states.length) patch.statesLicensed = [...new Set(states)];
+              }
+              if (!Object.keys(patch).length) return { ok: true, note: 'Already on their profile; nothing changed.' };
+              await account.save(patch);
+              Object.assign(account.profile, patch);
+              return { ok: true };
+            },
+          } satisfies Tool,
+        ]
+      : []),
     {
       name: 'complete_diagnosis',
       description:
@@ -1170,7 +1226,7 @@ Open warmly and briefly. If you know their name, greet them by it and ask what i
       deps.account,
     ),
     // One round trip a turn instead of two — see recordOnlyTools in run.ts.
-    recordOnlyTools: ['update_diagnosis', 'save_preferred_name', 'save_workflow_display_name'],
+    recordOnlyTools: ['update_diagnosis', 'save_preferred_name', 'save_workflow_display_name', 'save_profile_fact'],
     // The summary is written from the judgement in code (summaryReply), so
     // once it is in there is nothing left for another model call to do.
     stopWhen: (tool, result) =>
@@ -1513,4 +1569,15 @@ function withTemplateLength<T extends { name: string; channel: 'sms' | 'email'; 
 /** Whether the agent's last message is about what they are called. */
 function namesSomething(ownerSaid: string[]): boolean {
   return /\b(call me|my name|i go by|name is|use (my|the) name|sign (it|them) as|first name|full name)\b/i.test(ownerSaid.at(-1) ?? '');
+}
+
+/** Sign-up facts the agent left blank, which the conversation may fill. */
+function profileGaps(account: CoachAccount): string[] {
+  const p = account.profile;
+  const gaps: string[] = [];
+  if (p.isWfg == null) gaps.push('on WFG or not');
+  if (!p.country) gaps.push('country');
+  if (!p.contractLevel) gaps.push('contract level');
+  if (!p.statesLicensed?.length) gaps.push('licensed states');
+  return gaps;
 }
