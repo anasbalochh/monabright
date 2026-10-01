@@ -1084,7 +1084,10 @@ function view(session: Session) {
     channel: session.channel,
     history: session.history,
     draft,
-    complete: check.ok,
+    // Handed off is complete. The business details that full validation
+    // also wants are the Builder's to collect on the summary screen, so
+    // waiting for them hid the summary button after every handoff.
+    complete: check.ok || Boolean((draft as { recommendation?: { headline?: string } }).recommendation?.headline),
     missing: check.ok ? [] : check.problems,
     // Anything the Coach was not sure about becomes a question on screen
     // rather than a silently wrong build.

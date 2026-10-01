@@ -81,7 +81,9 @@ export function Talk({
     // the panel showed nothing for a signed-in agent. Not signed in is a 401,
     // which is simply no profile.
     api.profile().then((r) => setProfile(r.profile)).catch(() => {});
-  }, []);
+    // Read again after each of Sage's turns: she fills blanks in the profile
+    // (on WFG, licensed states) as the conversation tells her them.
+  }, [session.history.length]);
   const endRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const speech = useSpeech();
@@ -269,7 +271,7 @@ export function Talk({
             {i === latestSage && !busy && (
               <span className="say-who">Sage</span>
             )}
-            {turn.content}
+            {emphasised(turn.content)}
           </div>
         ))}
         {voice === 'vapi' && pending && <div className="say user pending">{pending}</div>}
@@ -474,4 +476,14 @@ function profileLines(p: AgentProfile | null): [string, string][] {
   if (p.buildingTeam != null) out.push(['Team', p.buildingTeam ? (p.teamSize ? `${p.teamSize} people` : 'Building one') : 'Solo']);
   if (p.workflowDisplayName) out.push(['Workflows sign as', p.workflowDisplayName]);
   return out;
+}
+
+/**
+ * **Bold** in a reply, as bold. The summary Sage reads back names the
+ * headline and the button in bold, and the asterisks were showing.
+ */
+function emphasised(text: string): React.ReactNode {
+  const parts = text.split('**');
+  if (parts.length < 3) return text;
+  return parts.map((part, i) => (i % 2 === 1 ? <strong key={i}>{part}</strong> : part));
 }
