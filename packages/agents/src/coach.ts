@@ -365,7 +365,7 @@ export function accountNote(account: CoachAccount | undefined): string {
   const lines: string[] = [];
   lines.push(
     p.preferredName
-      ? `They like to be called ${p.preferredName}. Greet them by it; never ask again.`
+      ? `They like to be called ${p.preferredName}. Greet them by it; never ask again. If they give you a different name, that one wins: use it and save it with save_preferred_name.`
       : 'You do not know what to call them yet. Ask once, after a warm hello, and save it with save_preferred_name.',
   );
   const known: string[] = [];
@@ -1227,7 +1227,16 @@ async function turn(
           {
             role: 'user' as const,
             content:
-              deps.channel === 'voice'
+              // Voice reads the account too. It always asked for a name, so an
+              // agent Sage knew was asked, answered, and then greeted by the
+              // name on file instead.
+              deps.channel === 'voice' && deps.account
+                ? `(The agent has just joined a voice call and can hear you. Not from them.)
+
+${accountNote(deps.account)}
+
+ONE short sentence and one question. If you know their name, greet them by it and ask what is on their mind. If you do not, say who you are and ask what to call them.)`
+                : deps.channel === 'voice'
                 ? '(The agent has just joined a voice call and can hear you. Say who you are in ONE short sentence, then ask their name. Nothing else.)'
                 : deps.account
                   ? `(The agent has just opened Sage. Not from them.)
@@ -1594,7 +1603,13 @@ function withTemplateLength<T extends { name: string; channel: 'sms' | 'email'; 
 
 /** Whether the agent's last message is about what they are called. */
 function namesSomething(ownerSaid: string[]): boolean {
-  return /\b(call me|my name|i go by|name is|use (my|the) name|sign (it|them) as|first name|full name)\b/i.test(ownerSaid.at(-1) ?? '');
+  const last = ownerSaid.at(-1) ?? '';
+  // A bare answer to "what should I call you?" ("Hasan Bhagola") is a name
+  // too: two or three capitalised-or-not words and nothing else.
+  return (
+    /\b(call me|my name|i go by|name is|use (my|the) name|sign (it|them) as|first name|full name|i'?m|i am|it'?s|this is)\b/i.test(last) ||
+    /^\s*[a-z][a-z'-]+(\s+[a-z][a-z'-]+){0,2}\s*[.!]?\s*$/i.test(last)
+  );
 }
 
 /** Sign-up facts the agent left blank, which the conversation may fill. */

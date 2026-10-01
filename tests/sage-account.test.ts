@@ -145,3 +145,12 @@ describe('a blank in the sign-up profile is filled from the conversation, once',
     expect(coachTools(new DiagnosisDraft(), undefined, [], full).map((t) => t.name)).not.toContain('save_profile_fact');
   });
 });
+
+describe('a name given in answer is a name', () => {
+  it('a bare answer to "what should I call you?" offers the save tool even when a name is on file', () => {
+    const known = account({ preferredName: 'Anas', workflowDisplayName: 'Anas' });
+    const names = coachTools(new DiagnosisDraft(), undefined, ['Hasan bhagola'], known).map((t) => t.name);
+    expect(names).toContain('save_preferred_name');
+    expect(accountNote(known)).toMatch(/different name, that one wins/);
+  });
+});
