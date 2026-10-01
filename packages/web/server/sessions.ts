@@ -154,10 +154,10 @@ const TTL_MS = 60 * 60 * 1000;
 /** Whether there is a database to keep conversations in. */
 const persistent = (): boolean => Boolean(process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY);
 
-export function createSession(mode: Mode, channel: 'text' | 'voice'): Session {
+export function createSession(mode: Mode, channel: 'text' | 'voice', id: string = randomUUID()): Session {
   sweep();
   const session: Session = {
-    id: randomUUID(),
+    id,
     orgId: randomUUID(),
     mode,
     channel,

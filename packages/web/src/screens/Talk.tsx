@@ -1,7 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, type AgentProfile, type SessionView } from '../api.js';
-import { ProfileForm } from '../components/ProfileForm.js';
-import { ConfidenceDot, type Confidence } from '../components/Field.js';
+import type { SessionView } from '../api.js';
 import { Sage, useNarrow, type OrbState } from '../components/Sage.js';
 import { useSpeech } from '../speech.js';
 import { useVapi } from '../vapi.js';
@@ -31,17 +29,6 @@ import { useVapi } from '../vapi.js';
 
 export type VoiceMode = 'off' | 'browser' | 'vapi';
 
-const WATCHED: { path: string; label: string }[] = [
-  { path: 'practice.productsSold', label: 'Products' },
-  { path: 'practice.teamSize', label: 'Team size' },
-  { path: 'leadFlow.sources', label: 'Lead sources' },
-  { path: 'leadFlow.monthlyVolume', label: 'Leads a month' },
-  { path: 'leadFlow.whatHappensAfterNoAnswer', label: 'After no answer' },
-  { path: 'operations.currentTools', label: 'Uses today' },
-  { path: 'operations.channels', label: 'Follow up by' },
-  { path: 'goals.twelveMonths', label: 'Twelve month goal' },
-  { path: 'practice.ceStatus', label: 'CE status' },
-];
 
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 
@@ -71,19 +58,6 @@ export function Talk({
   /** What they just sent, shown in the thread while Sage answers. */
   const [sent, setSent] = useState<string | null>(null);
   const [missed, setMissed] = useState(false);
-  const [showCaptured, setShowCaptured] = useState(false);
-  /** The sign-up profile Sage reads before her first word. */
-  const [profile, setProfile] = useState<AgentProfile | null>(null);
-  const [editing, setEditing] = useState(false);
-  useEffect(() => {
-    // Asked of the server rather than gated on the stored identity: a login
-    // saved before identities were stored has a token and no identity, and
-    // the panel showed nothing for a signed-in agent. Not signed in is a 401,
-    // which is simply no profile.
-    api.profile().then((r) => setProfile(r.profile)).catch(() => {});
-    // Read again after each of Sage's turns: she fills blanks in the profile
-    // (on WFG, licensed states) as the conversation tells her them.
-  }, [session.history.length]);
   const endRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const speech = useSpeech();
@@ -158,8 +132,6 @@ export function Talk({
     speech.hear((heard) => onSend(heard), () => setMissed(true));
   }
 
-  const confidence = (session.draft.confidence ?? {}) as Record<string, Confidence>;
-  const known = WATCHED.filter((f) => value(session.draft, f.path) !== null).length;
 
   const status = speech.speaking
     ? 'Sage is speaking…'
@@ -214,54 +186,6 @@ export function Talk({
             {presence[orbState]}
           </div>
         </div>
-        {!narrow && (
-          <div className="known">
-            <div className="known-head">
-              <span>What Sage knows about you</span>
-              {profile && (
-                <button className="linkish" onClick={() => setEditing((v) => !v)}>
-                  {editing ? 'Close' : 'Edit'}
-                </button>
-              )}
-            </div>
-            {editing && profile ? (
-              <ProfileForm
-                initial={profile}
-                submitLabel="Save"
-                onSaved={(p) => {
-                  setProfile(p);
-                  setEditing(false);
-                }}
-              />
-            ) : (
-              <ul className="topics">
-                {profileLines(profile).map(([label, v]) => (
-                  <li key={label} className="got">
-                    <span className="tick" aria-hidden="true" />
-                    <span className="topic-label">{label}</span>
-                    <span className="topic-value">{v}</span>
-                  </li>
-                ))}
-                {WATCHED.map((f) => {
-                  const v = value(session.draft, f.path);
-                  if (v === null) return null;
-                  return (
-                    <li key={f.path} className="got">
-                      <span className="tick" aria-hidden="true" />
-                      <span className="topic-label">{f.label}</span>
-                      <span className="topic-value">{v}</span>
-                    </li>
-                  );
-                })}
-                {profileLines(profile).length === 0 && known === 0 && (
-                  <li className="empty-known">
-                    Nothing yet. Whatever you tell Sage, she keeps — you never have to say it twice.{profile ? " Or fill in your profile with Edit." : ""}
-                  </li>
-                )}
-              </ul>
-            )}
-          </div>
-        )}
       </aside>
 
     <div className="chat">
@@ -388,11 +312,6 @@ export function Talk({
         </div>
 
         <div className="underbar">
-          {narrow && (
-            <button className="linkish" onClick={() => setShowCaptured((v) => !v)}>
-              {showCaptured ? 'Hide' : 'What Sage knows'}
-            </button>
-          )}
 
           {voice === 'off' && speech.canSpeak && (
             <button
@@ -426,57 +345,13 @@ export function Talk({
           )}
         </div>
 
-        {narrow && showCaptured && (
-          <div className="captured">
-            <p className="hint">
-              A gold dot means she inferred it rather than heard it, and you get asked about it
-              before anything is built.
-            </p>
-            <div className="kv">
-              {WATCHED.map((f) => {
-                const v = value(session.draft, f.path);
-                return (
-                  <div className="row" key={f.path}>
-                    <span className="k">
-                      <ConfidenceDot level={confidence[f.path]} />
-                      {f.label}
-                    </span>
-                    <span className={`v ${v === null ? 'empty' : ''}`}>
-                      {v === null ? 'not yet' : v}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
       </div>
     </div>
     </div>
   );
 }
 
-function value(draft: Record<string, any>, path: string): string | null {
-  const raw = path.split('.').reduce<any>((o, k) => (o == null ? o : o[k]), draft);
-  if (raw === undefined || raw === null || raw === '') return null;
-  if (Array.isArray(raw)) return raw.length ? raw.join(', ') : null;
-  if (typeof raw === 'string') return raw.replace(/_/g, ' ');
-  return String(raw);
-}
 
-/** The profile, as the lines Sage reads. Only what was answered. */
-function profileLines(p: AgentProfile | null): [string, string][] {
-  if (!p) return [];
-  const out: [string, string][] = [];
-  if (p.preferredName) out.push(['Called', p.preferredName]);
-  if (p.isWfg != null) out.push(['Agency', p.isWfg ? 'WFG' : p.agency || 'Not WFG']);
-  if (p.contractLevel) out.push(['Contract level', p.contractLevel]);
-  if (p.statesLicensed.length) out.push(['Licensed in', p.statesLicensed.join(', ')]);
-  if (p.lifeLicensed != null) out.push(['Life licensed', p.lifeLicensed ? 'Yes' : 'Not yet']);
-  if (p.buildingTeam != null) out.push(['Team', p.buildingTeam ? (p.teamSize ? `${p.teamSize} people` : 'Building one') : 'Solo']);
-  if (p.workflowDisplayName) out.push(['Workflows sign as', p.workflowDisplayName]);
-  return out;
-}
 
 /**
  * **Bold** in a reply, as bold. The summary Sage reads back names the

@@ -154,6 +154,9 @@ export async function handle(
   return reply;
 }
 
+/** The CRM's own actions: these never belong to a conversation that can end. */
+const CRM_ACTIONS = new Set(['/leads', '/move', '/appointments', '/book', '/mark', '/reschedule', '/schedule', '/team', '/dashboard', '/snapshot', '/target']);
+
 async function route(
   method: string,
   path: string,
@@ -562,9 +565,29 @@ async function route(
   const match = /^\/api\/sessions\/([0-9a-f-]{36})(\/[a-z]+)?$/.exec(path);
   if (!match) return null;
 
-  const session = await getSession(match[1]!);
-  if (!session) return bad('That conversation has expired. Start a new one.', 404);
   const action = match[2] ?? '';
+  let session = await getSession(match[1]!);
+  /**
+   * The CRM does not expire under a signed-in agent.
+   *
+   * A session lasts an hour from its last use, and the CRM rides on one.
+   * Seen: an agent came back to an open CRM tab, pressed Add lead, and was
+   * told "That conversation has expired". For the CRM's own actions, a
+   * signed-in agent's session is rebuilt from their account, under the same
+   * id, so the tab they have open simply carries on.
+   */
+  if (!session && CRM_ACTIONS.has(action) && authReady().ok) {
+    const identity = await identify(bearer(headers));
+    const board = identity ? await boardFor(identity.orgId) : null;
+    if (identity && board) {
+      session = createSession('live', 'text', match[1]!);
+      session.orgId = identity.orgId;
+      session.owner = identity.userId;
+      session.stage = 'built';
+      session.board = board;
+    }
+  }
+  if (!session) return bad('That conversation has expired. Start a new one.', 404);
 
   /**
    * A session that belongs to an account answers only to that account.
