@@ -399,7 +399,8 @@ export function accountNote(account: CoachAccount | undefined): string {
       `Already handed to the Builder: ${account.handoffs
         .slice(0, 3)
         .map((h) => `"${h.headline}" (${h.at.slice(0, 10)})`)
-        .join('; ')}. Do not present these as new.`,
+        .join('; ')}. Do not present these as new — and do not say any of them is running or live: ` +
+        'handing off is not building, and you do not know which they approved. Ask if it matters.',
     );
   }
   if (account.earlier.length) {
