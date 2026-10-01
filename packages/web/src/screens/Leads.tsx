@@ -151,6 +151,12 @@ export function Leads({
   const [dragging, setDragging] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  /** What the agent asked to be called, from their profile, over the business contact name. */
+  const [called, setCalled] = useState<string | null>(null);
+  useEffect(() => {
+    if (!sessionId) return;
+    api.profile().then((r) => setCalled(r.profile.preferredName)).catch(() => {});
+  }, [sessionId, layout]);
 
   // Loaded when the tab that needs it is opened, not with the board: most
   // visits to this screen are somebody adding a lead.
@@ -256,7 +262,7 @@ export function Leads({
           </span>
           <div>
             <strong>{business ?? "Your CRM"}</strong>
-            <span>{owner ?? "Built by Monabright"}</span>
+            <span>{called ?? owner ?? "Built by Monabright"}</span>
           </div>
         </div>
 
@@ -343,7 +349,7 @@ export function Leads({
               onChange={setDashboard}
               board={board}
               members={team}
-              owner={owner}
+              owner={called ?? owner}
               business={business}
               onGo={(t) => setLayout(t)}
             />
