@@ -263,6 +263,8 @@ async function route(
     session.owner = allowed.identity.userId;
     session.stage = 'built';
     session.board = board;
+    // Whose CRM it is, for the sidebar: the business and owner the account holds.
+    await seedDraft(allowed.identity.orgId, allowed.identity.userId, session.draft).catch(() => {});
     session.formKey = (await latestFormKey(session.orgId).catch(() => null)) ?? undefined;
     return ok(view(session));
   }
@@ -585,6 +587,7 @@ async function route(
       session.owner = identity.userId;
       session.stage = 'built';
       session.board = board;
+      await seedDraft(identity.orgId, identity.userId, session.draft).catch(() => {});
     }
   }
   if (!session) return bad('That conversation has expired. Start a new one.', 404);
