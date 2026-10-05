@@ -51,6 +51,18 @@ describe('what they say about their practice is kept once', () => {
   });
 });
 
+describe('a reply never narrates a lookup', () => {
+  it('drops "there it is, I found it" and keeps the answer', async () => {
+    const { withoutSearching } = await import('../packages/agents/src/coach.js');
+    expect(withoutSearching('There it is. I found it — your unlicensed recruits get nine months in Launch.')).toBe(
+      'Your unlicensed recruits get nine months in Launch.',
+    );
+    expect(withoutSearching('Let me check that. Launch gives nine months.')).toBe('Launch gives nine months.');
+    expect(withoutSearching('Here is the thing: two replies is a start.')).toBe('Here is the thing: two replies is a start.');
+    expect(withoutSearching('Let me see if I have this right — they went quiet?')).toBe('Let me see if I have this right — they went quiet?');
+  });
+});
+
 describe('the name workflows use is kept from the answer', () => {
   const asked =
     'Before I hand this over to the builder, one quick thing — when this workflow talks to your leads and clients, should it use your everyday first name, or do you prefer something more formal?';

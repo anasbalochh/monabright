@@ -311,7 +311,8 @@ Everything above is who you are. This part is only how your tools work.
    a tool, not your notes. "The knowledge base doesn't specify the exact window
    length" tells a business owner they are talking to a program reading a file;
    the honest sentence is "I would want to check that before I tell you a
-   number".
+   number". Nor narrate a lookup: no "let me check", "there it is", "I found
+   it". Say the answer the way a coach who knows it would.
 
 6. Never do arithmetic on their business, and never estimate it — not "that's
    720 leads a year", not "you're probably closing five to eight". A number
@@ -434,7 +435,7 @@ export function accountNote(
     lines.push(
       `Already handed to the Builder: ${account.handoffs
         .slice(0, 3)
-        .map((h) => `"${h.headline}" (${h.at.slice(0, 10)})`)
+        .map((h) => `"${h.headline}" (${ago(h.at)})`)
         .join('; ')}. Do not present these as new — and do not say any of them is running or live: ` +
         'handing off is not building, and you do not know which they approved. Ask if it matters.',
     );
@@ -447,12 +448,26 @@ export function accountNote(
       .join('\n');
     lines.push(
       `You have talked before (${account.earlier.length} earlier conversation${account.earlier.length === 1 ? '' : 's'}). ` +
-        `The end of the last one, ${last.at.slice(0, 10)}:\n${excerpt}\nPick up from there if they do; never make them repeat it.`,
+        `The end of the last one, ${ago(last.at)}:\n${excerpt}\nPick up from there if they do; never make them repeat it.`,
     );
   } else {
     lines.push('This is your first conversation with them.');
   }
   return lines.join('\n');
+}
+
+/**
+ * When, the way a person says it. Seen in a Chrome run: a workflow handed off
+ * an hour earlier was "back on the 5th" — on the 5th.
+ */
+export function ago(at: string, now: Date = new Date()): string {
+  const day = (d: string) => Date.parse(d.slice(0, 10));
+  const days = Math.round((day(now.toISOString()) - day(at)) / 86_400_000);
+  if (Number.isNaN(days)) return at.slice(0, 10);
+  if (days <= 0) return 'earlier today';
+  if (days === 1) return 'yesterday';
+  if (days < 14) return `${days} days ago`;
+  return `on ${at.slice(0, 10)}`;
 }
 
 /** Draft state for one conversation. Persisted on completion. */
@@ -1155,6 +1170,7 @@ export const FIRST_HELLO =
  */
 const ACK = /^(got it|perfect|great|okay|ok|alright|all right|sure|nice|awesome|love that|makes sense|understood|i hear you)\b/i;
 export function freshOpening(text: string, history: { role: string; content: string }[]): string {
+  text = withoutSearching(text);
   const recent = history.filter((m) => m.role === 'assistant').slice(-2);
   const always = /^(got it|perfect)\b/i.test(text.trim());
   if (!ACK.test(text.trim()) || (!always && !recent.some((m) => ACK.test(m.content.trim())))) return text;
@@ -1164,6 +1180,26 @@ export function freshOpening(text: string, history: { role: string; content: str
   if (rest.trim().length < 12) return text;
   rest = rest.trim();
   return rest.charAt(0).toUpperCase() + rest.slice(1);
+}
+
+/**
+ * A reply that starts by narrating a lookup loses the narration.
+ *
+ * Seen in a Chrome run: "There it is. I found it — your unlicensed recruits
+ * get nine months…". The brief: never mention the machinery. The answer
+ * stands on its own without the search that found it.
+ */
+const SEARCHING =
+  /^(?:(?:okay|ok|so|alright|right)[,.!]?\s+)?(?:there it is|here it is|found it|i found it|got it here|let me (?:check|look(?: that| it)? up)(?: that| on that)?|looking (?:that|it) up|checking (?:that|now))\s*(?:[.!:,—–-]+\s*|\s+)/i;
+export function withoutSearching(text: string): string {
+  let out = text.trim();
+  for (let i = 0; i < 3; i++) {
+    const m = SEARCHING.exec(out);
+    if (!m || out.length - m[0].length < 12) break;
+    out = out.slice(m[0].length).trim();
+    out = out.charAt(0).toUpperCase() + out.slice(1);
+  }
+  return out === text.trim() ? text : out;
 }
 
 export async function runCoachTurn(

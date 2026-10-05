@@ -354,11 +354,15 @@ export function Talk({
 
 
 /**
- * **Bold** in a reply, as bold. The summary Sage reads back names the
- * headline and the button in bold, and the asterisks were showing.
+ * **Bold** in a reply, as bold, and *stress* as italics. The summary Sage
+ * reads back names the headline and the button in bold, and the asterisks
+ * were showing; seen in a Chrome run, "*you*" and "*toward*" showed theirs.
  */
 function emphasised(text: string): React.ReactNode {
-  const parts = text.split('**');
+  const parts = text.split(/(\*\*[^*\n]+\*\*|\*[^*\s][^*\n]*?\*)/);
   if (parts.length < 3) return text;
-  return parts.map((part, i) => (i % 2 === 1 ? <strong key={i}>{part}</strong> : part));
+  return parts.map((part, i) => {
+    if (i % 2 === 0) return part;
+    return part.startsWith('**') ? <strong key={i}>{part.slice(2, -2)}</strong> : <em key={i}>{part.slice(1, -1)}</em>;
+  });
 }
