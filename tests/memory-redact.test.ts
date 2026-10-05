@@ -155,6 +155,24 @@ describe('her machinery never reaches them', () => {
   });
 });
 
+describe('memory knows what was built, not only what was handed over', () => {
+  it('a summarised workflow is theirs to pick up; only a built one is called built', async () => {
+    const { accountNote } = await import('../packages/agents/src/coach.js');
+    const note = accountNote({
+      profile: { preferredName: 'Mona' },
+      earlier: [],
+      handoffs: [
+        { at: new Date().toISOString(), headline: 'Client check-in after issue' },
+        { at: new Date().toISOString(), headline: 'BPM follow-up', built: true },
+      ],
+      save: async () => {},
+    });
+    expect(note).toMatch(/"Client check-in after issue" \(earlier today, summarised, not built\)/);
+    expect(note).toMatch(/"BPM follow-up" \(earlier today, built\)/);
+    expect(note).toMatch(/hand it over again/);
+  });
+});
+
 describe('a reply starts with a capital, even after a quote', () => {
   it('capitalises the first letter inside an opening quote', async () => {
     const { withoutStockLines } = await import('../packages/agents/src/coach.js');

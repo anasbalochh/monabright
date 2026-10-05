@@ -29,7 +29,7 @@ export interface AgentProfile {
 interface Memory {
   conversations?: { id: string; startedAt: string; lastAt: string; turns: { role: 'user' | 'assistant'; content: string }[] }[];
   facts?: Record<string, unknown>;
-  handoffs?: { at: string; headline: string }[];
+  handoffs?: { at: string; headline: string; built?: boolean }[];
 }
 
 interface Row {
@@ -268,6 +268,21 @@ async function seedBusiness(orgId: string, draft: DiagnosisDraft): Promise<void>
     ...(org.contact_phone ? { phone: org.contact_phone } : {}),
   };
   draft.merge({ business });
+}
+
+/**
+ * A handed-off workflow that was actually built.
+ *
+ * Memory knew what was handed to the Builder, not what was built, and Sage
+ * filled the gap: asked for a client check-in summarised (never built) that
+ * morning, she said "you approved it earlier today" and would not set it up.
+ */
+export async function markBuilt(orgId: string, userId: string, headline: string): Promise<void> {
+  const existing = await row(orgId, userId);
+  const memory: Memory = existing?.memory ?? {};
+  const handoffs = (memory.handoffs ?? []).map((h) => (h.headline === headline ? { ...h, built: true } : h));
+  if (!existing || !handoffs.some((h) => h.headline === headline)) return;
+  await withOrg(orgId, (db) => db.update('agent_profiles', existing.id, { memory: { ...memory, handoffs } }));
 }
 
 /**

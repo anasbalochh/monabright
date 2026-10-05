@@ -386,7 +386,7 @@ export interface CoachAccount {
   /** Earlier conversations, newest first, each its last few turns. */
   earlier: { at: string; turns: { role: 'user' | 'assistant'; content: string }[] }[];
   /** Workflows already handed to the Builder, newest first. */
-  handoffs: { at: string; headline: string }[];
+  handoffs: { at: string; headline: string; built?: boolean }[];
   /** Writes a name back to the account. Called by Sage's two save tools. */
   save(patch: Partial<CoachAccount['profile']>): Promise<void>;
 }
@@ -459,11 +459,11 @@ export function accountNote(
   );
   if (account.handoffs.length) {
     lines.push(
-      `Already handed to the Builder: ${account.handoffs
+      `Handed to the Builder before: ${account.handoffs
         .slice(0, 3)
-        .map((h) => `"${h.headline}" (${ago(h.at)})`)
-        .join('; ')}. Do not present these as new — and do not say any of them is running or live: ` +
-        'handing off is not building, and you do not know which they approved. Ask if it matters.',
+        .map((h) => `"${h.headline}" (${ago(h.at)}, ${h.built ? 'built' : 'summarised, not built'})`)
+        .join('; ')}. Never say one was approved or is running unless it says built. If they ask for one that ` +
+        'was not built, it is theirs to pick up: talk it through and hand it over again.',
     );
   }
   if (account.earlier.length) {

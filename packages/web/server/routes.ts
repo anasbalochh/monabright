@@ -23,7 +23,7 @@ import { ModelUnavailable, SpendCapReached } from '@monabright/agents';
 import { describePlan } from '@monabright/blocks';
 import { placeCall, voiceCompletion, voiceReady, voiceWebhook } from './voice.js';
 import { endWebCall, grantWebCall, voiceWebReady, webCompletion, webWebhook } from './voice-web.js';
-import { cleanProfile, getProfile, saveProfile, seedDraft } from './profile.js';
+import { cleanProfile, getProfile, markBuilt, saveProfile, seedDraft } from './profile.js';
 import { publishForm, renderForm, renderPublicForm, sessionForFormKey, submitLead } from './capture.js';
 import { latestFormKey, publicFormByKey, submitPublicLead } from './public-form.js';
 import { renderPolicy, renderPublishedPolicy } from './policy.js';
@@ -763,6 +763,11 @@ async function route(
     }
     if (result.ok) {
       session.stage = 'built';
+      // Memory knows this one was built, not only handed over.
+      const headline = session.approved?.recommendation?.headline;
+      if (session.mode === 'live' && session.owner && headline) {
+        await markBuilt(session.orgId, session.owner, headline).catch(() => {});
+      }
       // The build made a pipeline; the board is that pipeline with something
       // in it. Without this the owner's last screen is a count of rows, which
       // is a receipt rather than a CRM.
