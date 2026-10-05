@@ -177,6 +177,10 @@ describe('the trigger action', () => {
         async selectOne() {
           return sequence;
         },
+        // The active sequence by that name, which is how the action finds it.
+        async selectMany() {
+          return sequence ? [sequence] : [];
+        },
         async insert() {
           return { id: 'tr1' };
         },

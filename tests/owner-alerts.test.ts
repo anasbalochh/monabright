@@ -214,6 +214,10 @@ describe('the sequence action refuses a nudge with nowhere to go', () => {
         async insertMany(_t: string, rows: unknown[]) {
           return rows.map((_r, i) => ({ id: `s${i}` }));
         },
+        // No earlier workflow by this name to retire.
+        async selectMany() {
+          return [];
+        },
       },
     }) as never;
 
