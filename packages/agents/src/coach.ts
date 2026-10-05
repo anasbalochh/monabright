@@ -437,7 +437,8 @@ export function accountNote(
     lines.push(
       asked
         ? 'You have already asked whether they are on WFG. Do not ask again; stay general until they say.'
-        : 'Whether they are on WFG is not known yet — find out naturally, early, once.',
+        : 'Whether they are on WFG is not known yet. Do not open with it: first hear what is going on and ' +
+          'respond to it. Ask once, in your own words, when it starts to matter for what you will say.',
     );
   }
   // The knowledge base is the US back office. Seen: a Canadian agent asked
