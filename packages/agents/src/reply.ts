@@ -28,7 +28,13 @@ export function polishReply(text: string, ctx: ReplyContext): string {
   out = withoutMonabright(out);
   out = withoutMachinery(out);
   out = careReply(out, ctx.said);
-  return withoutHotline(out);
+  return withoutStrayQuote(withoutHotline(out));
+}
+
+/** A quote mark with no partner at either end of a reply, as the model sometimes leaves one. */
+function withoutStrayQuote(text: string): string {
+  if ((text.match(/"/g) ?? []).length % 2 === 0) return text;
+  return text.replace(/"\s*$/, '').replace(/^\s*"/, '').trim();
 }
 
 /**

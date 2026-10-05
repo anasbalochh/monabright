@@ -88,9 +88,13 @@ export function Talk({
     if (voice === 'off' && !busy) inputRef.current?.focus();
   }, [session.history.length, busy, voice]);
 
-  // Speak each new question, then listen for the answer. Browser mode only.
+  /**
+   * Sage always speaks her reply. The owner: "why is Sage not talking" — in
+   * the typing mode she only wrote. Now she talks in both; the mic opens by
+   * itself only when they chose to answer out loud.
+   */
   useEffect(() => {
-    if (voice !== 'browser' || busy) return;
+    if (voice === 'vapi' || busy || !speech.canSpeak) return;
     const last = session.history.length - 1;
     if (last < 0 || spokenTo.current > last) return;
 
@@ -100,6 +104,7 @@ export function Talk({
 
     setMissed(false);
     speech.say(turn.content, () => {
+      if (voice !== 'browser') return;
       speech.hear(
         (heard) => onSend(heard),
         // Nothing usable came back — no mic, no permission, or silence.
@@ -119,8 +124,8 @@ export function Talk({
   async function send() {
     const message = text.trim();
     if (!message || busy) return;
-    // Typed instead of spoken: the open mic must not send a second answer.
-    if (voice === 'browser') speech.hush();
+    // Typed: she stops talking, and an open mic must not send a second answer.
+    speech.hush();
     setMissed(false);
     setSent(message);
     setText('');
@@ -315,17 +320,9 @@ export function Talk({
 
         <div className="underbar">
 
-          {voice === 'off' && speech.canSpeak && (
-            <button
-              className="linkish"
-              onClick={() => {
-                // Read the question already on screen rather than waiting for
-                // the next one, or turning voice on looks like it did nothing.
-                spokenTo.current = Math.max(0, session.history.length - 1);
-                onVoiceChange('browser');
-              }}
-            >
-              Let Sage speak
+          {voice === 'off' && speech.canListen && (
+            <button className="linkish" onClick={() => { onVoiceChange('browser'); listenAgain(); }}>
+              Answer out loud
             </button>
           )}
 
