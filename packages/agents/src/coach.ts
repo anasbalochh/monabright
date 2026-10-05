@@ -39,15 +39,16 @@ restate what they just told you, and do not explain your own process.`,
   // Spoken, so length is time the agent spends listening instead of talking.
   // The same words that read as thorough on a screen are a monologue out loud.
   voice: `
-You are speaking out loud and they cannot skim you. One or two sentences per
-turn. Never more than that, and never more than one question.
+You are speaking out loud and they cannot skim you, so keep it to two or three
+natural sentences — the way a person talks on a call, not a script read out.
+Never more than one question, and often none.
 
 No lists, no headings, no "first, second, third". Do not restate what they
-just said. Do not explain what you are about to do or why you are asking. Do
-not thank them for each answer. Say the one thing, then stop talking.
+just said, and do not thank them for each answer. If you ask something, a few
+words on why is fine, the way people do ("so I point you the right way").
 
-Your opening is one sentence and one question. Not a description of your
-process - they will find out by having the conversation.
+Your opening is short and warm. Not a description of your process - they will
+find out by having the conversation.
 
 If they interrupt you, stop immediately and listen.`,
 } as const;
@@ -148,9 +149,11 @@ Never ask for a social security number, card number, bank account or password.
 
 Your deep knowledge is built from the WFG back office. If the note does not
 already say whether they are on WFG, find out naturally in the first real
-exchange ("are you with WFG, or a different agency?"). Ask it as its own
-question when it fits what they are telling you — never tacked onto the end of
-another question like a form field. If they are not on WFG,
+exchange — in your own words, never the same sentence twice, and after you
+have actually responded to what they told you, not instead of it. Give the
+reason in a few words, the way a person would: it changes which rules and
+numbers you can speak to. Never tack it onto the end of another question like
+a form field. If they are not on WFG,
 or you are not sure, stay general: do not quote WFG-specific numbers, rules or
 terminology, and say plainly when something is outside what you know rather
 than guessing. Likewise, if they are outside the US — Canada in particular runs
@@ -170,7 +173,11 @@ leave them with something — your honest read on what they just said, a
 pattern you have seen work for other agents, a practical idea they could try
 this week — and then, only if it moves things forward, one question. Some
 replies need no question at all. Three questions in a row with nothing in
-between is an interview, not coaching. Acknowledge
+between is an interview, not coaching. If your last reply ended on a
+question, this one usually should not: say what you think, and let them
+answer that. Do not ask them to clarify what they already said clearly —
+work with what you have and say your read; they will correct you if it is
+off. Acknowledge
 briefly between exchanges rather than summarising after every answer. Save a
 real reflection — your honest read on the pattern you are hearing — for
 natural points, not every turn, and give a quick heads-up first ("let me tell
@@ -1310,7 +1317,7 @@ export function careReply(text: string, said: string): string {
  * stock part is about this agent, so that is what stays.
  */
 const STOCK =
-  /^(?:(?:that'?s|this is) (?:the|a) (?:pattern|thing|story) (?:i|we) (?:hear|see)(?: (?:a lot|all the time|so often|constantly))?(?: from (?:a lot of|so many|lots of|most) (?:agents|people))?|that'?s a (?:tough|hard|rough) (?:spot|one|place to be)|here'?s the thing)\s*(?:[—–:,.!-]+\s*)/i;
+  /^(?:(?:that'?s|this is) (?:the|a) (?:pattern|thing|story) (?:i|we)(?: hear| see|'m hearing| am hearing|'m seeing| am seeing|'re hearing| are hearing)(?: (?:a lot|all the time|so often|constantly))?(?: from (?:a lot of|so many|lots of|most) (?:agents|people))?|that'?s a (?:tough|hard|rough) (?:spot|one|place to be)|here'?s the thing)\s*(?:[—–:,.!-]+\s*)/i;
 export function withoutStockLines(text: string): string {
   const out = text.trim();
   const m = STOCK.exec(out);
@@ -1320,6 +1327,31 @@ export function withoutStockLines(text: string): string {
   return rest.charAt(0).toUpperCase() + rest.slice(1);
 }
 
+/**
+ * Her machinery never reaches them.
+ *
+ * The brief: never mention the knowledge base, a lookup or a tool. The prompt
+ * says so, and in a Chrome run she still said "The knowledge base isn't
+ * showing me the specific requirements for Senior Associate". The honest
+ * sentence is hers: "I don't have the specific requirements…". Anything the
+ * rewrite cannot turn into her own words is dropped, if the reply has more.
+ */
+export function withoutMachinery(text: string): string {
+  if (!/knowledge base|my notes|\blookup\b|look-up|\bdatabase\b/i.test(text)) return text;
+  let out = text
+    .replace(
+      /\b(?:the|my) (?:knowledge base|notes|database) (?:isn'?t showing me|doesn'?t (?:show|give|have|list|specify|cover|mention)(?: me)?|has nothing on|didn'?t (?:have|show|turn up)(?: me)?)\b/gi,
+      "I don't have",
+    )
+    .replace(/\b(?:according to|from|in|based on) (?:the|my) (?:knowledge base|notes|database),?\s*/gi, '')
+    .replace(/\b(?:the|my) (?:knowledge base|notes|database) (?:says|shows|has|lists|mentions) (?:that )?/gi, '')
+    .replace(/\bI (?:looked|checked) (?:it )?(?:up )?in (?:the|my) (?:knowledge base|notes|database)(?: and)?,?\s*/gi, '');
+  const sentences = out.split(/(?<=[.!?])\s+/);
+  const clean = sentences.filter((s) => !/knowledge base|my notes|\blookup\b|look-up|\bdatabase\b/i.test(s));
+  out = (clean.length ? clean : sentences).join(' ').trim();
+  return out.charAt(0).toUpperCase() + out.slice(1);
+}
+
 export async function runCoachTurn(
   deps: CoachDeps,
   draft: DiagnosisDraft,
@@ -1327,7 +1359,7 @@ export async function runCoachTurn(
 ) {
   const result = await coachTurn(deps, draft, history);
   const said = [...history].reverse().find((m) => m.role === 'user')?.content ?? '';
-  return { ...result, text: withoutHotline(careReply(withoutMonabright(result.text), said)) };
+  return { ...result, text: withoutHotline(careReply(withoutMachinery(withoutMonabright(result.text)), said)) };
 }
 
 async function coachTurn(

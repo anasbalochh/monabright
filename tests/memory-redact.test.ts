@@ -114,6 +114,25 @@ describe('real distress is answered with care and nothing about the business', (
   });
 });
 
+describe('her machinery never reaches them', () => {
+  it('says it in her own words', async () => {
+    const { withoutMachinery } = await import('../packages/agents/src/coach.js');
+    expect(
+      withoutMachinery(
+        "The knowledge base isn't showing me the specific requirements for Senior Associate, so that's one to verify on MyWFG.",
+      ),
+    ).toBe("I don't have the specific requirements for Senior Associate, so that's one to verify on MyWFG.");
+    expect(withoutMachinery('According to the knowledge base, Launch gives nine months.')).toBe('Launch gives nine months.');
+    expect(withoutMachinery('Launch gives nine months to license.')).toBe('Launch gives nine months to license.');
+  });
+  it('a stock line in the present tense is still a stock line', async () => {
+    const { withoutStockLines } = await import('../packages/agents/src/coach.js');
+    expect(withoutStockLines("That's the pattern I'm hearing — you're getting people interested, but then they ghost.")).toBe(
+      "You're getting people interested, but then they ghost.",
+    );
+  });
+});
+
 describe('no stock lines', () => {
   it('drops the line you could say to anyone and keeps what is about them', async () => {
     const { withoutStockLines } = await import('../packages/agents/src/coach.js');
