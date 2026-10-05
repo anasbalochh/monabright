@@ -970,9 +970,12 @@ export async function scheduleFor(orgId: string): Promise<ScheduleView> {
     const fieldLabel = new Map(
       (await db.selectMany<{ key: string; label: string }>('custom_fields', {})).map((f) => [f.key, f.label]),
     );
-    const firstStage = (
-      await db.selectMany<{ name: string; position: number; pipeline_id: string }>('stages', {})
-    ).sort((a, b) => a.position - b.position)[0]?.name;
+    // The board's pipeline — the newest — and the sequences a new lead on it
+    // starts by arriving (startNewLead). Seen in a Chrome run: a second
+    // build's untriggered follow-up read "When you start it", though every
+    // lead added to the new board went straight into it.
+    const firstStage = (await firstPipeline(db))?.stages[0]?.name;
+    const arriving = await newestBuildSequences(db);
 
     const followUps: FollowUp[] = sequences
       .filter((s) => s.active)
@@ -1000,7 +1003,11 @@ export async function scheduleFor(orgId: string): Promise<ScheduleView> {
           messages: own.length,
           toOwner: own.filter((st) => st.audience === 'owner').length,
           days: Math.round(own.reduce((t, st) => t + st.wait_hours, 0) / 24),
-          startsWhen: when.length ? [...new Set(when)].join(' · ') : 'When you start it',
+          startsWhen: when.length
+            ? [...new Set(when)].join(' · ')
+            : arriving?.has(s.id) && firstStage
+              ? `When a lead arrives in “${firstStage}”`
+              : 'When you start it',
           running: mine.filter((e) => e.status === 'active').length,
           finished: mine.filter((e) => e.status === 'done').length,
           stopped: mine.filter((e) => e.status === 'stopped' || e.status === 'failed').length,
