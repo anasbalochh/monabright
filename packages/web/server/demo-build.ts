@@ -159,7 +159,10 @@ export async function demoApply(
     try {
       done.push(...(await step.action.apply({ orgId, db }, step.input)));
     } catch (err) {
-      for (const effect of [...done].reverse()) await db.deleteById(effect.entity, effect.entityId);
+      for (const effect of [...done].reverse()) {
+        if (effect.restore) await db.update(effect.entity, effect.entityId, effect.restore);
+        else await db.deleteById(effect.entity, effect.entityId);
+      }
       return {
         ok: false,
         effects: [],
@@ -169,7 +172,7 @@ export async function demoApply(
     }
   }
 
-  return { ok: true, effects: done, created: db.summary() };
+  return { ok: true, effects: done.filter((e) => !e.restore), created: db.summary() };
 }
 
 /**

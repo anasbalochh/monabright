@@ -53,11 +53,15 @@ export async function applyPlan(
     }
 
     await db.update('build_plans', buildPlanId, { status: 'applied' });
-    return { ok: true, effects: done };
+    // What was made. A row only retired (a replaced workflow) was not.
+    return { ok: true, effects: done.filter((e) => !e.restore) };
   });
 }
 
-async function recordEffects(db: OrgDb, buildPlanId: string, actionId: string, effects: Effect[]) {
+async function recordEffects(db: OrgDb, buildPlanId: string, actionId: string, all: Effect[]) {
+  // build_effects is what a build made. A row it only retired belongs to an
+  // earlier build, and anything that later undoes this one must not touch it.
+  const effects = all.filter((e) => !e.restore);
   if (effects.length === 0) return;
   await db.insertMany(
     'build_effects',
@@ -74,7 +78,8 @@ async function recordEffects(db: OrgDb, buildPlanId: string, actionId: string, e
 async function rollback(db: OrgDb, effects: Effect[]): Promise<void> {
   for (const effect of [...effects].reverse()) {
     try {
-      await db.deleteById(effect.entity, effect.entityId);
+      if (effect.restore) await db.update(effect.entity, effect.entityId, effect.restore);
+      else await db.deleteById(effect.entity, effect.entityId);
     } catch {
       // A failed cleanup must not mask the original error. The build_effects
       // rows stay, so anything orphaned is still traceable.

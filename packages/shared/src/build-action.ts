@@ -57,6 +57,12 @@ export interface OrgScopedDb {
 export interface Effect {
   entity: string;
   entityId: string;
+  /**
+   * A row this build changed rather than made: rollback writes these values
+   * back instead of deleting it. Used when a rebuilt workflow retires the one
+   * it replaces — a failed build must leave the old one running.
+   */
+  restore?: Record<string, unknown>;
 }
 
 export interface BuildAction<TInput extends z.ZodTypeAny = z.ZodTypeAny> {

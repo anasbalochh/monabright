@@ -366,9 +366,31 @@ export const sequenceCreate = defineAction({
         body: s.body,
       })),
     );
+    /**
+     * A workflow built again replaces the one before it.
+     *
+     * Seen in a Chrome run: an agent asked for a recruit check-in a second
+     * time. The first "New Recruit Check-In" and its date trigger were still
+     * active, the new trigger found two sequences by that name and the build
+     * failed — and had it not, every new recruit would have been welcomed
+     * twice. The old one is retired, not deleted (contacts already in it
+     * finish it), and a failed build puts it back.
+     */
+    const retired: Effect[] = [];
+    const before = await ctx.db.selectMany<{ id: string }>('sequences', { name: input.name, active: true });
+    for (const old of before.filter((s) => s.id !== seq.id)) {
+      await ctx.db.update('sequences', old.id, { active: false });
+      retired.push({ entity: 'sequences', entityId: old.id, restore: { active: true } });
+      const triggers = await ctx.db.selectMany<{ id: string }>('triggers', { sequence_id: old.id, active: true });
+      for (const t of triggers) {
+        await ctx.db.update('triggers', t.id, { active: false });
+        retired.push({ entity: 'triggers', entityId: t.id, restore: { active: true } });
+      }
+    }
     return [
       { entity: 'sequences', entityId: seq.id },
       ...steps.map((s) => ({ entity: 'sequence_steps', entityId: s.id })),
+      ...retired,
     ];
   },
 });
@@ -752,9 +774,13 @@ export const triggerCreate = defineAction({
     // resolves by name. A trigger pointing at nothing would be a row that
     // silently never fires, which is the failure this whole catalog exists to
     // avoid — so it is an error the owner sees instead.
-    const sequence = await ctx.db.selectOne<{ id: string }>('sequences', {
+    // The active one: a workflow built again retires the one it replaces,
+    // and both keep the name.
+    const named = await ctx.db.selectMany<{ id: string; created_at?: string }>('sequences', {
       name: input.sequenceName,
+      active: true,
     });
+    const sequence = [...named].sort((a, b) => String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')))[0];
     if (!sequence) {
       throw new Error(
         `The "${input.name}" trigger is meant to start "${input.sequenceName}", but no ` +
