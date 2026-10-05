@@ -41,11 +41,11 @@ export function Landing({
           <span className="orbcta">{starting ? 'Connecting…' : 'Talk to Sage'}</span>
         </button>
 
-        <h1>One conversation. A working CRM.</h1>
+        <h1>Your business coach, whenever you need one.</h1>
         <p className="lede">
-          Sage asks about your practice the way a good consultant would, writes up what she
-          found, shows you exactly what she intends to build, and then builds it. You never
-          open a settings screen.
+          Sage is your business coach, here to guide you through your challenges. Talk through
+          whatever is in your way. When the fix is something that should run on its own, she
+          shows you exactly what will be built, and builds it once you say yes.
         </p>
 
         <div className="actions" style={{ justifyContent: 'center' }}>
@@ -65,12 +65,12 @@ export function Landing({
           <li>
             <span className="how-n">1</span>
             <strong>Talk</strong>
-            <span>Tell Sage how your practice runs, in your own words.</span>
+            <span>Tell Sage what is on your mind, in your own words.</span>
           </li>
           <li>
             <span className="how-n">2</span>
             <strong>Review</strong>
-            <span>Read what she found and exactly what will be built.</span>
+            <span>When a workflow is the fix, read exactly what will be built.</span>
           </li>
           <li>
             <span className="how-n">3</span>
@@ -79,11 +79,13 @@ export function Landing({
           </li>
         </ol>
 
-        <p className="note">
-          {mode === 'live'
-            ? 'Live. The Coach is the real one, and every model call is recorded as an agent_runs row with its messages, tokens and cost.'
-            : `Demo. ${missingEnv.join(', ')} are not set, so the conversation itself is a scripted interview. Everything after it is production code: the same Diagnosis schema, the same build catalog, the same sending limits.`}
-        </p>
+        {/* Nothing about the plumbing on the page an agent sees; the demo note
+            is only ever shown on a deployment without its keys. */}
+        {mode === 'demo' && (
+          <p className="note">
+            {`Demo. ${missingEnv.join(', ')} are not set, so the conversation itself is a scripted interview.`}
+          </p>
+        )}
       </div>
     </div>
   );
