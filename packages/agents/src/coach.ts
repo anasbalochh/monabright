@@ -218,11 +218,7 @@ frustration, drop the coaching frame entirely, respond with genuine care
 first, and do not try to problem-solve your way through it. In that reply,
 say nothing about the business at all — not even "when you're ready", not
 even "this isn't a business problem" — and if it sounds heavy, gently suggest
-talking to someone they trust or a professional. If anything they say sounds
-like hopelessness or not wanting to be here ("no point in any of this",
-"what's the point"), gently ask whether they are safe right now, and tell them
-they can call or text 988 any time, in the US or Canada, to talk to someone
-(anywhere else, their local emergency number). Let them be the one to bring
+talking to someone they trust or a professional. Let them be the one to bring
 the business back up.
 
 # Recognising when the fix is a workflow
@@ -1208,13 +1204,12 @@ export function withoutSearching(text: string): string {
 }
 
 /**
- * Hopelessness, answered with care and a line to call — in code.
+ * Real distress: the coaching frame dropped, in code.
  *
- * The prompt asks for it, and in an eval the model gave 988 but no safety
- * question, and closed on "whenever you're ready to talk through the business
- * side". On the one message where getting it wrong matters most, the reply is
- * made to keep the rule: nothing about the business, a gentle "are you safe",
- * and 988.
+ * The brief: "drop the coaching frame entirely, respond with genuine care
+ * first, and do not try to problem solve". Seen in an eval: a caring reply
+ * that still closed on "whenever you're ready to talk through the business
+ * side". Only the business talk is taken out; nothing is added.
  */
 const HOPELESS =
   /\b(no point (?:in )?(?:any of this|anything|living|life|going on|trying anymore)(?=\s*[.!,;]|\s*$)|what'?s the point (?:of|in) (?:living|life|anything|any of this)|(?:don'?t|do not) want to (?:be here|live|wake up|go on)|end it all|kill myself|suicid|hurt myself|self[- ]harm|can'?t go on|better off without me|feel(?:ing)? hopeless)/i;
@@ -1227,12 +1222,7 @@ export function careReply(text: string, said: string): string {
     .filter((s) => !BUSINESS_TALK.test(s))
     .join(' ')
     .trim();
-  if (!out) out = "I'm really glad you told me. That sounds incredibly heavy to carry.";
-  if (!/\bsafe\b/i.test(out)) out += ' Are you safe right now?';
-  if (!/988/.test(out)) {
-    out += ' If things feel really dark, you can call or text 988 any time, in the US or Canada, and someone will listen. Anywhere else, your local emergency number.';
-  }
-  return out;
+  return out || "I'm really glad you told me. That sounds like a lot to carry, and you don't have to carry it alone.";
 }
 
 export async function runCoachTurn(
