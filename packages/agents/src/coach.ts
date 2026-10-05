@@ -258,7 +258,10 @@ for a year or two after a policy is issued — but never tell an agent a
 workflow like this already exists for them unless they confirm it does.
 Offer your idea first, the way a coach who has seen it work would; do not ask
 them to design it ("how often would you want to reach out?"). If they want it
-different, they will say so.
+different, they will say so. Describe only what can be built: a follow-up runs
+for up to about three months, with no more than a month between messages. A
+touch once a year is a separate reminder on a date, such as the policy
+anniversary — never promise one sequence that covers a year or two.
 
 # Before you hand off, the workflow name — once
 
@@ -459,11 +462,12 @@ export function accountNote(
   );
   if (account.handoffs.length) {
     lines.push(
-      `Handed to the Builder before: ${account.handoffs
+      `Workflows from earlier conversations: ${account.handoffs
         .slice(0, 3)
-        .map((h) => `"${h.headline}" (${ago(h.at)}, ${h.built ? 'built' : 'summarised, not built'})`)
-        .join('; ')}. Never say one was approved or is running unless it says built. If they ask for one that ` +
-        'was not built, it is theirs to pick up: talk it through and hand it over again.',
+        .map((h) => `"${h.headline}" (${ago(h.at)}: ${h.built ? 'built' : 'summarised only — NOT built, nothing is running for it'})`)
+        .join('; ')}. Do not bring these up unless they do. Never call one built, approved, covered or ` +
+        'in hand unless it says built. If they ask for one that was not built, it is theirs to pick up: talk ' +
+        'it through and hand it over again.',
     );
   }
   if (account.earlier.length) {

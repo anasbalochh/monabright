@@ -167,8 +167,9 @@ describe('memory knows what was built, not only what was handed over', () => {
       ],
       save: async () => {},
     });
-    expect(note).toMatch(/"Client check-in after issue" \(earlier today, summarised, not built\)/);
-    expect(note).toMatch(/"BPM follow-up" \(earlier today, built\)/);
+    expect(note).toMatch(/"Client check-in after issue" \(earlier today: summarised only — NOT built/);
+    expect(note).toMatch(/"BPM follow-up" \(earlier today: built\)/);
+    expect(note).toMatch(/Do not bring these up unless they do/);
     expect(note).toMatch(/hand it over again/);
   });
 });
