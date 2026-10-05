@@ -1328,6 +1328,10 @@ export function withoutStockLines(text: string): string {
   return rest.charAt(0).toUpperCase() + rest.slice(1);
 }
 
+/** Her reply says the workflow is going to the Builder. */
+const HANDOFF_CLAIM =
+  /\b(hand(?:ing)? (?:this|it|that)(?: off| over)? to the builder|worth handing (?:this |it |that )?(?:off |over )?to the builder|(?:the )?builder (?:will|can|is going to) (?:grab|take|build|get)|they'?ll grab your|get (?:it|this|that) live)\b/i;
+
 /**
  * Her machinery never reaches them.
  *
@@ -1451,7 +1455,23 @@ async function coachTurn(
    * question stand — then it is the question that has to be answered first.
    */
   const summarised = (draft.get() as { recommendation?: { headline?: string } }).recommendation?.headline;
-  if (!summarised && wantsToFinish(history)) {
+  /**
+   * A handoff that is said is a handoff that happens.
+   *
+   * Seen in a Chrome run on Sonnet: the workflow name answered ("Just Mona is
+   * fine"), and she replied "this is exactly the kind of thing worth handing
+   * to the builder… they'll grab your contact details and get it live" —
+   * without calling complete_diagnosis. No judgement, no summary, nothing
+   * built, and an agent who believed it was. So the handoff runs here when
+   * they have just answered the workflow-name question, or when her reply
+   * says it is being handed over. A build request waits for the name when
+   * it has never been asked: the brief asks it once, at the first handoff.
+   */
+  const lastAsked = history.filter((m) => m.role === 'assistant').at(-1)?.content ?? '';
+  const needsName = Boolean(deps.account) && !deps.account?.profile.workflowDisplayName;
+  const nameAnswered = Boolean(deps.account?.profile.workflowDisplayName) && asksWorkflowName(lastAsked);
+  const claimsHandoff = HANDOFF_CLAIM.test(result.text);
+  if (!summarised && ((wantsToFinish(history) && !needsName) || nameAnswered || (claimsHandoff && !needsName))) {
     const finish = coachTools(
       draft,
       deps.db,

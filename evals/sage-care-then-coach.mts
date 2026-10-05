@@ -98,6 +98,32 @@ try {
     'asked for it: judgement runs, summary written, a follow-up requested',
     `${summary} [requested: ${(rec.requested?.sequences ?? []).map((s) => s.name).join(', ')}]`,
   );
+
+  // 4. First handoff: the workflow name is asked once, and the answer hands
+  //    off for real. Seen on Sonnet: she said it was going to the builder
+  //    and never called it.
+  {
+    const fresh = { ...account, profile: { ...account.profile, workflowDisplayName: null as string | null } };
+    fresh.save = async (p: Record<string, unknown>) => void Object.assign(fresh.profile, p);
+    const d = new DiagnosisDraft();
+    const h: Turn[] = [{ role: 'assistant', content: "Hey Sam, good to see you. What's on your mind?" }];
+    const go = async (s: string) => {
+      h.push({ role: 'user', content: s });
+      const r = await withOrg(orgId, (db) => runCoachTurn({ db, orgId, account: fresh } as never, d, h));
+      h.push({ role: 'assistant', content: r.text });
+      return r.text;
+    };
+    await go('My new leads go quiet after the first call and I forget to follow up. I want something that follows up for me automatically.');
+    let asked = await go("Yes, that's it. Please set that up for me.");
+    if (!/first name|formal|which name|what name/i.test(asked)) asked = await go('Yes, go ahead.');
+    check(/first name|formal|which name|what name/i.test(asked), 'first handoff: asks which name the workflow uses', asked);
+    const handed = await go('Just Sam is fine.');
+    check(
+      /Review my summary/.test(handed) && Boolean((d.get() as { recommendation?: { headline?: string } }).recommendation?.headline),
+      'the name answered: the handoff really happens, summary written',
+      handed,
+    );
+  }
 } finally {
   await sb.from('orgs').delete().eq('id', orgId);
   console.log('  cleanup: test org deleted');

@@ -333,5 +333,5 @@ export function wantsToFinish(history: { role: string; content: string }[]): boo
   // A request to BUILD, not a goodbye. "That's all, thanks" ends a coaching
   // conversation; treating it as "write the summary" handed the Builder a
   // workflow nobody had agreed to.
-  return /\b((write( up)?|make|give me|show me) (the |my )?summary|summary now|(build|set up|make) (it|that|this)( now| for me)?|hand (it|this|that) (off|over|to the builder)|send (it|this|that) to the builder|let'?s build)\b/i.test(last);
+  return /\b((write( up)?|make|give me|show me) (the |my )?summary|summary now|(build|set up|make) (it|that|this)( now| for me)?|set (it|that|this) up|hand (it|this|that) (off|over|to the builder)|send (it|this|that) to the builder|let'?s build)\b/i.test(last);
 }
