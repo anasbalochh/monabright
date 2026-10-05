@@ -257,12 +257,14 @@ export function Leads({
     <div className="crm">
       <aside className="crm-side">
         <div className="crm-org">
+          {/* Theirs: the name they asked Sage to use, not a business name
+              typed into a form, and nothing about who built it. */}
           <span className="crm-mark">
-            {(business ?? "M").trim().charAt(0).toUpperCase()}
+            {(called ?? owner ?? "Y").trim().charAt(0).toUpperCase()}
           </span>
           <div>
-            <strong>{business ?? "Your CRM"}</strong>
-            <span>{called ?? owner ?? "Built by Monabright"}</span>
+            <strong>{called ?? owner ?? "Your CRM"}</strong>
+            <span>Your coach and CRM</span>
           </div>
         </div>
 

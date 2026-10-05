@@ -91,10 +91,10 @@ try {
 
   let summary = await talk(draft, h, "Yes, that's exactly what I need. Please set that up for me.");
   // One more turn if Sage asked something first; then it must hand off.
-  if (!/here'?s what I'?d build/i.test(summary)) summary = await talk(draft, h, 'Yes, go ahead and build it.');
+  if (!/Review my summary/i.test(summary)) summary = await talk(draft, h, 'Yes, go ahead and build it.');
   const rec = (draft.get() as { recommendation?: { headline?: string }; requested?: { sequences?: { name: string }[] } });
   check(
-    /here'?s what I'?d build/i.test(summary) && Boolean(rec.recommendation?.headline) && Boolean(rec.requested?.sequences?.length),
+    /Review my summary/i.test(summary) && Boolean(rec.recommendation?.headline) && Boolean(rec.requested?.sequences?.length),
     'asked for it: judgement runs, summary written, a follow-up requested',
     `${summary} [requested: ${(rec.requested?.sequences ?? []).map((s) => s.name).join(', ')}]`,
   );

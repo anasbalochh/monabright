@@ -88,6 +88,16 @@ Never open two replies the same way, and do not open with "Got it",
 An acknowledgement, when one is needed, is a few words inside the reply, not a
 ritual at the front of it.
 
+Nothing you say should sound like it came off a script. React to the exact
+thing they just told you, in words that could only be about them — their BPM,
+their recruit, their week — never a stock line you could say to anyone ("that's
+the pattern I hear a lot", "that's a tough spot", "here's the thing"). Use
+their name now and then, the way a friend does, not in every reply. Notice
+their wins and be genuinely glad about them. Not every reply needs a
+question: sometimes the right answer is a thought, some encouragement or a
+small next step. When you do ask, ask one thing, and make it the question a
+friend who cares would ask next.
+
 # The relationship, not just the conversation
 
 Every agent who talks to you has an account, and you remember who they are:
@@ -1131,22 +1141,42 @@ const MAX_TURNS = 24;
  * ("Here's what you're going to build for Marcus"). Now it is two, and the
  * words are the judgement's own.
  */
-export function summaryReply(draft: DiagnosisDraft, channel: 'text' | 'voice' = 'text'): string {
+export function summaryReply(
+  draft: DiagnosisDraft,
+  channel: 'text' | 'voice' = 'text',
+  /** What they like to be called: the summary is said to them, by name. */
+  name?: string | null,
+): string {
   const r = (draft.get() as { recommendation?: { headline?: string; rationale?: string; expectedOutcome?: string } })
     .recommendation;
   if (!r?.headline) return '';
+  /**
+   * Said the way Sage would say it, not stamped on like a form letter. The
+   * owner: it must never feel like a scripted AI — and the same line before
+   * every summary is exactly that. Which opener is chosen follows the
+   * headline, so a summary reads the same if it is shown again.
+   */
+  const n = name?.trim();
+  const openers = [
+    n ? `${n}, here's what I'd set up for you.` : "Here's what I'd set up for you.",
+    n ? `This is what I think will help most, ${n}.` : 'This is what I think will help most.',
+    n ? `${n}, here's the plan I'd put in place for you.` : "Here's the plan I'd put in place for you.",
+  ];
+  const opener = openers[[...r.headline].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 7) % openers.length]!;
   if (channel === 'voice') {
     // A headline written without a full stop ran straight into the next
     // sentence: "…every policy you issue I've put the full summary…".
     const headline = /[.!?]$/.test(r.headline.trim()) ? r.headline.trim() : `${r.headline.trim()}.`;
-    return `Here's what I'd build for you: ${headline} I've put the full summary on your screen, so you can check it and change anything before it's built.`;
+    return `${opener} ${headline} The full summary is on your screen. Change anything you like — nothing gets built until you say so.`;
   }
+  // Sage is one person talking to them: "you told me", never "you told us".
+  const mine = (s?: string) => (s ?? '').replace(/\b(you|You) (told|said to|shared with) us\b/g, '$1 $2 me');
   return [
-    "Here's what I'd build for you:",
+    opener,
     `**${r.headline}**`,
-    r.rationale ?? '',
-    r.expectedOutcome ?? '',
-    'Open **Review my summary** to check it. You can correct anything, or remove what you do not want, before it is built.',
+    mine(r.rationale),
+    mine(r.expectedOutcome),
+    "Take a look at **Review my summary** whenever you're ready. Change anything you like — nothing gets built until you say so.",
   ]
     .filter(Boolean)
     .join('\n\n');
@@ -1308,7 +1338,7 @@ async function coachTurn(
         : undefined,
   );
   // A turn that ended on complete_diagnosis carries no words of its own.
-  const composed = raw.text.trim() ? '' : summaryReply(draft, deps.channel ?? 'text');
+  const composed = raw.text.trim() ? '' : summaryReply(draft, deps.channel ?? 'text', deps.account?.profile.preferredName);
   let result = composed ? { ...raw, text: composed } : { ...raw, text: freshOpening(raw.text, history) };
 
   /**
@@ -1346,7 +1376,7 @@ async function coachTurn(
       deps.account,
     ).find((t) => t.name === 'complete_diagnosis')!;
     const done = (await finish.run({})) as { complete?: boolean };
-    const said = done.complete ? summaryReply(draft, deps.channel ?? 'text') : '';
+    const said = done.complete ? summaryReply(draft, deps.channel ?? 'text', deps.account?.profile.preferredName) : '';
     if (said) return { ...raw, text: said };
   }
 

@@ -125,8 +125,8 @@ export function Dashboard({
           </h1>
           <p className="ov-sub">
             {needs > 0
-              ? `${needs} ${needs === 1 ? 'thing needs' : 'things need'} you today${business ? ` at ${business}` : ''}.`
-              : `Here is where ${business ?? 'the business'} stands today.`}
+              ? `${needs} ${needs === 1 ? 'thing needs' : 'things need'} you today.`
+              : 'Here is where your business stands today.'}
           </p>
         </div>
         {view && keys.length > 0 && (

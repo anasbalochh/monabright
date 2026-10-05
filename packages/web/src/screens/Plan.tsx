@@ -36,7 +36,7 @@ export function Plan({
           </h2>
           <p className="sub" style={{ marginTop: 6 }}>
             {built?.ok
-              ? 'Live and working. Nobody opened a settings screen.'
+              ? "It's live and working for you."
               : 'In order. Approve it and it gets applied the same way every time.'}
           </p>
         </div>

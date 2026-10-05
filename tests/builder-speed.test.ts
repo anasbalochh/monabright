@@ -593,7 +593,8 @@ describe('the summary is said from the judgement, not by a third call', () => {
     const draft = new DiagnosisDraft();
     draft.merge({ recommendation: { headline: 'Put a follow-up behind every lead.', rationale: 'They sit after one call.', expectedOutcome: 'More of them answered.' } } as never);
     const text = summaryReply(draft);
-    expect(text).toMatch(/Here's what I'd build for you/);
+    expect(text).toMatch(/set up for you|help most|plan I'd put in place/);
+    expect(summaryReply(draft, 'text', 'Hasan')).toMatch(/Hasan/);
     expect(text).toMatch(/Put a follow-up behind every lead/);
     expect(text).toMatch(/Review my summary/);
     expect(summaryReply(draft, 'voice')).not.toMatch(/\*\*/);
@@ -688,7 +689,7 @@ describe('the judgement is one call', () => {
     const { DiagnosisDraft, summaryReply } = await import('../packages/agents/src/coach.js');
     const draft = new DiagnosisDraft();
     draft.merge({ recommendation: { headline: 'Put a follow-up behind every lead', rationale: 'r', expectedOutcome: 'e' } } as never);
-    expect(summaryReply(draft, 'voice')).toMatch(/every lead\. I've put/);
+    expect(summaryReply(draft, 'voice')).toMatch(/every lead\. The full summary/);
   });
 });
 
