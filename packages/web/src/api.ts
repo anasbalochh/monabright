@@ -174,6 +174,8 @@ export interface SessionView {
   }[];
   approved: Record<string, any> | null;
   plan: string[] | null;
+  /** Switched on so the plan works — consent, alerts — rather than asked for. */
+  planSupport?: string[];
   /** Every message the plan will send, for the owner to read before approving. */
   planMessages?: {
     name: string;

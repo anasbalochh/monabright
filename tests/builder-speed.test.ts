@@ -467,32 +467,29 @@ describe('nothing in the summary is left out of the build', () => {
   });
 });
 
-describe('the core every client gets', () => {
-  it('a lead form and a pipeline even when the conversation never asked — the architecture calls them core', async () => {
+describe('only what was asked for is built', () => {
+  const empty = { pipelines: [], sequences: [], forms: [], dashboards: [], modules: [], trackTeam: false, customFields: [] };
+  const followUp = { ...empty, sequences: [{ name: 'BPM Follow-Up', channel: 'sms' as const, stepCount: 5 }] };
+
+  it('no lead form or dashboard nobody asked for', async () => {
     const { withCore } = await import('../packages/shared/src/diagnosis.js');
-    const out = withCore(
-      { pipelines: [], sequences: [], forms: [], dashboards: [], modules: [], trackTeam: false, customFields: [] },
-      { hasTargets: false },
-    );
-    expect(out.forms.length).toBe(1);
-    expect(out.pipelines.length).toBe(1);
+    const out = withCore(followUp, { hasCrm: false });
+    expect(out.forms).toEqual([]);
     expect(out.dashboards).toEqual([]);
   });
 
-  it('and a dashboard when the owner named a target — the brief measures success by it', async () => {
+  it('a first follow-up on an empty account gets a pipeline to start from', async () => {
     const { withCore } = await import('../packages/shared/src/diagnosis.js');
-    const out = withCore(
-      { pipelines: [], sequences: [], forms: [], dashboards: [], modules: [], trackTeam: false, customFields: [] },
-      { hasTargets: true },
-    );
-    expect(out.dashboards.length).toBe(1);
+    expect(withCore(followUp, { hasCrm: false }).pipelines).toHaveLength(1);
+    expect(withCore(followUp, { hasCrm: true }).pipelines).toEqual([]);
+    expect(withCore(empty, { hasCrm: false }).pipelines).toEqual([]);
   });
 
   it('what the conversation did ask for is kept as it was', async () => {
     const { withCore } = await import('../packages/shared/src/diagnosis.js');
     const out = withCore(
-      { pipelines: [{ name: 'Mine', stages: ['A', 'B'] }], sequences: [], forms: [{ name: 'Quote request' }], dashboards: ['Points'], modules: [], trackTeam: false, customFields: [] },
-      { hasTargets: true },
+      { ...empty, pipelines: [{ name: 'Mine', stages: ['A', 'B'] }], forms: [{ name: 'Quote request' }], dashboards: ['Points'] },
+      { hasCrm: false },
     );
     expect(out.pipelines[0]!.name).toBe('Mine');
     expect(out.forms).toEqual([{ name: 'Quote request' }]);

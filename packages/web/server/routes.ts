@@ -20,6 +20,7 @@ import { demoApply, planWithPreview } from './demo-build.js';
 import { liveApply, livePlan, liveReady, liveTurn, registrationHold, syncLiveOrg } from './coach-live.js';
 import { readiness } from './ready.js';
 import { ModelUnavailable, SpendCapReached } from '@monabright/agents';
+import { describePlan } from '@monabright/blocks';
 import { placeCall, voiceCompletion, voiceReady, voiceWebhook } from './voice.js';
 import { endWebCall, grantWebCall, voiceWebReady, webCompletion, webWebhook } from './voice-web.js';
 import { cleanProfile, getProfile, saveProfile, seedDraft } from './profile.js';
@@ -1134,7 +1135,9 @@ function view(session: Session) {
     // What is wrong, and what is being built for each thing that is wrong.
     remedies,
     approved: session.approved ?? null,
-    plan: session.plan?.lines ?? null,
+    // What they asked for, numbered; what is switched on so it works, apart.
+    plan: session.plan ? describePlan(session.plan.plan).asked : null,
+    planSupport: session.plan ? describePlan(session.plan.plan).support : [],
     // The wording itself, so the owner approves the messages and not only a
     // count of them (WFB-RUL-011: copy goes out with the owner's approval).
     planMessages:

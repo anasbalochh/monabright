@@ -426,26 +426,19 @@ export function distinctSequenceNames(requested: Requested): Requested {
 }
 
 /**
- * What every client's CRM has, whatever the conversation dwelt on.
+ * What was asked for — plus, for an account with no CRM yet, the one thing a
+ * follow-up cannot work without: a pipeline for people to land on.
  *
- * The architecture document names a core shared by every client: contacts
- * and lead capture, and a pipeline. A real build came out with neither a lead
- * form nor anywhere for a lead to arrive with consent, because the summary
- * had not asked for one. And for a life insurance agent who named a target,
- * the brief's success criterion is a dashboard that says where they stand
- * against it — so a stated target brings one.
- *
- * Added to the summary, where the owner sees it and can remove it; never
- * forced past their choice.
+ * It used to add a lead form and a dashboard too, as "the core every client
+ * gets". The owner: build only what the agent asked for; nothing else is
+ * necessary. A follow-up still needs somewhere for a new lead to arrive and
+ * start it, so an account with nothing at all gets a plain pipeline with it —
+ * shown on the summary, where it can be removed. A form or a dashboard is
+ * built when the agent asks for one.
  */
-export function withCore(requested: Requested, opts: { hasTargets: boolean; hasCrm?: boolean }): Requested {
+export function withCore(requested: Requested, opts: { hasCrm?: boolean }): Requested {
   const out: Requested = { ...requested };
-  // An account that already has its CRM gets only what was asked for.
-  if (opts.hasCrm) return out;
-  if (!out.pipelines.length) {
-    out.pipelines = [{ name: 'Lead pipeline', stages: ['New lead', 'Contacted', 'Appointment set', 'Won', 'Lost'] }];
-  }
-  if (!out.forms.length) out.forms = [{ name: 'Lead capture form' }];
-  if (opts.hasTargets && !out.dashboards.length) out.dashboards = ['Your numbers vs target'];
+  if (opts.hasCrm || out.pipelines.length || !out.sequences.length) return out;
+  out.pipelines = [{ name: 'Your leads', stages: ['New lead', 'Contacted', 'Appointment set', 'Won', 'Lost'] }];
   return out;
 }

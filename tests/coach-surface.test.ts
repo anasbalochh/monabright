@@ -118,13 +118,13 @@ describe('the Coach surface', () => {
     const planned = await call('POST', `/api/sessions/${id}/plan`, {});
 
     expect(planned.ok).toBe(true);
-    const consent = planned.plan.findIndex((l: string) => /Privacy Policy/i.test(l));
-    const form = planned.plan.findIndex((l: string) => /lead capture form/i.test(l));
-    const sequence = planned.plan.findIndex((l: string) => /follow-up called/i.test(l));
-
-    expect(consent).toBeGreaterThanOrEqual(0);
-    expect(consent).toBeLessThan(form);
-    expect(consent).toBeLessThan(sequence);
+    // What was asked for is the numbered plan; consent is shown apart, as
+    // what is switched on so the texts can go out. The executor still runs
+    // it first (see the ordering tests in the blocks suite).
+    expect(planned.plan.some((l: string) => /Privacy Policy/i.test(l))).toBe(false);
+    expect(planned.planSupport.some((l: string) => /Privacy Policy/i.test(l))).toBe(true);
+    expect(planned.plan.some((l: string) => /lead capture form/i.test(l))).toBe(true);
+    expect(planned.plan.some((l: string) => /follow-up called/i.test(l))).toBe(true);
   });
 
   it('builds what the plan said it would', async () => {

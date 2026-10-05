@@ -99,6 +99,31 @@ function message(err: unknown): string {
  * through, and it is the only place a plan is known to be the whole build
  * rather than an addition to one already standing.
  */
+/**
+ * Steps that make the agent's request work rather than being part of it:
+ * consent and the carrier pages before any text, the phone the alerts go to,
+ * the carrier registration.
+ */
+const SUPPORT = new Set(['consent.enable', 'notify.enable', 'a2p.register']);
+
+/**
+ * The plan in two parts, for the approval screen: what they asked for, and
+ * what is switched on so that it works.
+ *
+ * The owner: build only what the agent asked for — "Publish your Privacy
+ * Policy and Terms pages" listed as step 1 of a BPM follow-up read as pages
+ * nobody asked for. They are still built (texting without consent capture is
+ * not an option), but shown as what they are.
+ */
+export function describePlan(plan: BuildPlan): { asked: string[]; support: string[] } {
+  const resolved = catalog.resolve(plan);
+  if (!resolved.ok) return { asked: [], support: [] };
+  const asked: string[] = [];
+  const support: string[] = [];
+  for (const s of resolved.steps) (SUPPORT.has(s.action.id) ? support : asked).push(s.action.preview(s.input));
+  return { asked, support };
+}
+
 export function previewPlan(plan: BuildPlan): { ok: boolean; lines: string[]; errors?: string[] } {
   const resolved = catalog.resolve(plan);
   if (!resolved.ok) return { ok: false, lines: [], errors: resolved.errors };

@@ -1675,19 +1675,12 @@ export async function judge(
             return { accepted: false, problems };
           }
 
-          // The core every client gets — see withCore(). Once, though: an
-          // agent who already has their CRM and hands Sage one new workflow
-          // was getting a second pipeline and a second lead form with it.
-          const hasCrm = Boolean(await db.selectOne('pipelines', {}).catch(() => null));
-          submitted = {
-            ...parsed.data,
-            requested: withCore(parsed.data.requested, {
-              hasTargets:
-                parsed.data.targets.length > 0 ||
-                Boolean((draft.get() as { goals?: { targets?: unknown[] } }).goals?.targets?.length),
-              hasCrm,
-            }),
-          };
+          // Only what was asked for — see withCore(). Counted, not
+          // selectOne: with two pipelines selectOne errors, the catch read
+          // that as "no CRM", and every later build gained another pipeline
+          // and lead form nobody asked for — seen in a Chrome run.
+          const hasCrm = (await db.selectMany('pipelines', {}).catch(() => [])).length > 0;
+          submitted = { ...parsed.data, requested: withCore(parsed.data.requested, { hasCrm }) };
           problems = [];
           return { accepted: true };
         },

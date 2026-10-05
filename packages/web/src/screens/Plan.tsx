@@ -50,6 +50,16 @@ export function Plan({
               </li>
             ))}
           </ol>
+          {(session.planSupport ?? []).length > 0 && (
+            <div className="note" style={{ marginTop: 12 }}>
+              <strong>Switched on so it works</strong>
+              <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+                {session.planSupport!.map((line, i) => (
+                  <li key={i}>{line}</li>
+                ))}
+              </ul>
+            </div>
+          )}
           {(session.planMessages ?? []).length > 0 && (
             <div className="messages">
               <h3>The messages</h3>
