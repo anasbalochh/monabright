@@ -366,9 +366,12 @@ export function accountNote(
   if (!account) return '';
   const p = account.profile;
   const lines: string[] = [];
+  // Seen in a Chrome run: the hello had already said "Hi Mona", and the next
+  // reply opened "Hey Mona, good to meet you" because this line said "greet".
+  const greeted = history.some((m) => m.role === 'assistant');
   lines.push(
     p.preferredName
-      ? `They like to be called ${p.preferredName}. Greet them by it; never ask again. If they give you a different name, that one wins — it is kept for you.`
+      ? `They like to be called ${p.preferredName}. ${greeted ? 'You have already said hello in this conversation; do not greet them again.' : 'Greet them by it.'} Never ask for it again. If they give you a different name, that one wins — it is kept for you.`
       : history.some((m) => m.role === 'assistant' && /\b(call you|your name)\b/i.test(m.content))
         ? 'You asked what to call them and they did not give a name. Do not ask again; carry on warmly without one.'
         : 'You do not know what to call them yet. Ask once, after a warm hello; their answer is kept for you.',
