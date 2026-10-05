@@ -51,6 +51,25 @@ describe('what they say about their practice is kept once', () => {
   });
 });
 
+describe('the name workflows use is kept from the answer', () => {
+  const asked =
+    'Before I hand this over to the builder, one quick thing — when this workflow talks to your leads and clients, should it use your everyday first name, or do you prefer something more formal?';
+  it('takes the name they give, or the one they already go by', async () => {
+    const { workflowNameFrom } = await import('../packages/agents/src/coach.js');
+    expect(workflowNameFrom('Just Mona is fine.', asked, 'Mona')).toBe('Mona');
+    expect(workflowNameFrom('mona', asked)).toBe('Mona');
+    expect(workflowNameFrom('Mona Carter, the formal one', asked)).toBe('Mona Carter');
+    expect(workflowNameFrom('first name works', asked, 'Dee')).toBe('Dee');
+  });
+  it('takes nothing when there is no name in it, or no question asked', async () => {
+    const { workflowNameFrom } = await import('../packages/agents/src/coach.js');
+    expect(workflowNameFrom('sounds good', asked, null)).toBeNull();
+    expect(workflowNameFrom('something more formal', asked, 'Mona')).toBeNull();
+    expect(workflowNameFrom('Just Mona is fine.', 'How many leads a month?', 'Mona')).toBeNull();
+    expect(workflowNameFrom('which one is better?', asked, 'Mona')).toBeNull();
+  });
+});
+
 describe('a name is only taken when it is a name', () => {
   const asked = 'Before we get into anything, what should I call you?';
   it('keeps real names', async () => {

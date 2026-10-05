@@ -537,8 +537,12 @@ export function submitPlanTool(
            * says what the sequence is for.
            */
           const named = seq.template && seq.template !== 'custom' ? seq.template : null;
-          const id = (named && expandTemplate(named, channel, { owner: '', business: '' }) ? named : null) ??
-            templateFor(seq.name ?? '', channel);
+          // The name's template first: it is the one the summary counted the
+          // steps from, so it is what the owner approved. Seen in a Chrome
+          // run: "Lead Follow-up — 5 messages" approved, the Builder picked
+          // the referral template, and 4 were built.
+          const id = templateFor(seq.name ?? '', channel) ??
+            (named && expandTemplate(named, channel, { owner: '', business: '' }) ? named : null);
           if (id) {
             const steps = expandTemplate(id, channel, {
               owner: displayName.trim() || ownerName.split(/\s+/)[0] || speakableBusiness(businessName),

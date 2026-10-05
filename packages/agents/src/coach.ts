@@ -1176,7 +1176,10 @@ export async function runCoachTurn(
   }
   // Before the turn, so this very reply already uses the name just given.
   const named = deps.account ? await keepName(deps.account, history) : null;
-  if (deps.account) await keepPractice(deps.account, history, draft);
+  if (deps.account) {
+    await keepPractice(deps.account, history, draft);
+    await keepWorkflowName(deps.account, history);
+  }
   const raw = await turn(
     deps,
     draft,
@@ -1697,8 +1700,62 @@ function withTemplateLength<T extends { name: string; channel: 'sms' | 'email'; 
 function namesWorkflow(ownerSaid: string[], lastAsked: string): boolean {
   const last = (ownerSaid.at(-1) ?? '').trim();
   if (/\b(workflow name|sign (it|them) as|signed as|use my (first|full) name|change the name)\b/i.test(last)) return true;
-  const askedForName = /\b(first name or|full (formal )?name|which name)\b/i.test(lastAsked);
+  const askedForName = /\b(first name,? or|full (formal )?name|which name)\b/i.test(lastAsked) || asksWorkflowName(lastAsked);
   return askedForName && last.split(/\s+/).length <= 8;
+}
+
+/**
+ * Sage's question about the name workflows use. Seen in a Chrome run: "your
+ * everyday first name, or …" — the comma slipped past "first name or", the
+ * save tool was never offered, and the messages were signed with the name on
+ * the carrier paperwork instead of the one the agent had just given.
+ */
+function asksWorkflowName(lastAsked: string): boolean {
+  return (
+    lastAsked.includes('?') &&
+    /\b(first name|full (formal )?name|formal|which name|what name|sign (it|them|off))\b/i.test(lastAsked) &&
+    /\b(workflow|leads|clients|messages?|texts?|builder|people)\b/i.test(lastAsked)
+  );
+}
+
+const NOT_A_DISPLAY_NAME = new Set([
+  'first', 'full', 'formal', 'everyday', 'casual', 'use', 'works', 'work', 'perfect', 'same', 'one', 'go', 'with',
+  'keep', 'simple', 'name', 'names', 'should', 'would', 'be', 'it', 'yes', 'definitely', 'probably', 'totally',
+  'sounds', 'cool', 'alright', 'either', 'both', 'whichever', 'like', 'love', 'want', 'do', 'let', "let's", 'lets',
+  'more', 'less', 'professional', 'informal', 'nickname', 'mine', 'your', 'yours', 'actual', 'real', 'legal',
+  'proper', 'think', 'guess', 'honestly', "i'd", 'id', 'say', 'go', 'stick', 'version', 'way',
+]);
+
+/**
+ * The answer to that question, in code — the model was asked to save it and
+ * replied without doing so. "Just Mona is fine." is Mona; "first name works"
+ * is the name they are already called; "something formal" with no name in it
+ * is left for the Builder, which collects their full name itself.
+ */
+export function workflowNameFrom(said: string, lastAsked: string, preferredName?: string | null): string | null {
+  if (!asksWorkflowName(lastAsked)) return null;
+  const text = said.trim();
+  if (!text || text.includes('?') || text.split(/\s+/).length > 10) return null;
+  const usable = (w: string) => w.length > 1 && !NOT_A_NAME.has(w.toLowerCase()) && !NOT_A_DISPLAY_NAME.has(w.toLowerCase());
+  const words = text.replace(/[^a-z'\s-]/gi, ' ').split(/\s+/).filter(Boolean);
+  // A name is written with a capital; a bare one- or two-word answer counts too.
+  let kept = words.filter((w) => /^[A-Z]/.test(w) && usable(w));
+  if (!kept.length && words.length <= 2) kept = words.filter(usable);
+  kept = [...new Map(kept.map((w) => [w.toLowerCase(), w] as const)).values()].slice(0, 3);
+  if (kept.length) return kept.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+  if (/\b(first|everyday|casual|same|that one|that's fine|is fine|works)\b/i.test(text) && !/\b(formal|full)\b/i.test(text)) {
+    return preferredName?.trim() || null;
+  }
+  return null;
+}
+
+async function keepWorkflowName(account: CoachAccount, history: { role: string; content: string }[]): Promise<void> {
+  const said = [...history].reverse().find((m) => m.role === 'user')?.content ?? '';
+  const asked = history.filter((m) => m.role === 'assistant').at(-1)?.content ?? '';
+  const name = workflowNameFrom(said, asked, account.profile.preferredName);
+  if (!name || name === account.profile.workflowDisplayName) return;
+  await account.save({ workflowDisplayName: name.slice(0, 80) });
+  account.profile.workflowDisplayName = name.slice(0, 80);
 }
 
 /** Sign-up facts the agent left blank, which the conversation may fill. */
