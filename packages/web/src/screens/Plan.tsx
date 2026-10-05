@@ -50,15 +50,10 @@ export function Plan({
               </li>
             ))}
           </ol>
+          {/* Only what they asked for is listed. The texting setup it needs
+              (opt-in consent, alerts to their phone) is one line, not steps. */}
           {(session.planSupport ?? []).length > 0 && (
-            <div className="note" style={{ marginTop: 12 }}>
-              <strong>Switched on so it works</strong>
-              <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
-                {session.planSupport!.map((line, i) => (
-                  <li key={i}>{line}</li>
-                ))}
-              </ul>
-            </div>
+            <p className="note" style={{ marginTop: 12 }}>Texting setup (opt-in consent and alerts to your phone) is included.</p>
           )}
           {(session.planMessages ?? []).length > 0 && (
             <div className="messages">
