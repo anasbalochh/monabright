@@ -126,15 +126,15 @@ export function Plan({
             <div className="kv" style={{ marginTop: 12 }}>
               {(built.created ?? []).map((row) => (
                 <div className="row" key={row.table}>
-                  <span className="k mono">{row.table}</span>
+                  <span className="k">{BUILT_LABELS[row.table] ?? row.table.replace(/_/g, ' ')}</span>
                   <span className="v">{row.count}</span>
                 </div>
               ))}
             </div>
             <div className="callout good" style={{ marginTop: 18 }}>
-              <strong>{built.effects.length} records created</strong>
-              Each one is recorded against the plan you approved, so support can read back exactly
-              what was built rather than guessing.
+              <strong>{built.effects.length} {built.effects.length === 1 ? 'thing' : 'things'} set up</strong>
+              Each one is kept against the plan you approved, so you can always see exactly what
+              was built.
             </div>
           </div>
         )}
@@ -190,3 +190,23 @@ export function Plan({
     </div>
   );
 }
+
+/**
+ * What was built, in the agent's words. The card showed table names —
+ * "sequence_steps 4" — on the last screen of the client's own build.
+ */
+const BUILT_LABELS: Record<string, string> = {
+  sequences: 'Follow-ups',
+  sequence_steps: 'Messages in them',
+  triggers: 'Automatic starts',
+  pipelines: 'Sales pipelines',
+  stages: 'Pipeline stages',
+  forms: 'Forms',
+  custom_fields: 'Contact fields',
+  dashboards: 'Dashboards',
+  data_sources: 'Data sources',
+  targets: 'Targets',
+  notification_settings: 'Alerts to your phone',
+  segments: 'Contact groups',
+  team_members: 'Team members',
+};
