@@ -89,7 +89,7 @@ export const SEQUENCE_TEMPLATES: SequenceTemplate[] = [
     pattern: 'WFB-ARC-005',
     useWhen: 'A lead who did not turn up to a booked appointment. Starts when they are moved to a No Show stage.',
     sms: [
-      c(0, "Hi {first_name}, sorry we missed each other today. Life happens! Reply with a time that suits you and I'll rebook. - {{owner}}"),
+      c(0, "Hi {first_name}, sorry we missed each other today. Life happens! Reply with a time that suits you and I'll rebook. - {{owner}}. Reply STOP to opt out."),
       c(48, 'Hi {first_name}, checking back in. Would another day this week work for a quick call?'),
       o(72, '{first_name} missed their appointment and has not replied to 2 texts. Call them directly today.'),
     ],
@@ -104,7 +104,7 @@ export const SEQUENCE_TEMPLATES: SequenceTemplate[] = [
     pattern: 'WFB-ARC-006',
     useWhen: 'A lead who heard the options and asked for time to think. Starts when moved to a Thinking It Over stage.',
     sms: [
-      c(72, 'Hi {first_name}, checking in like I promised. Have any questions come up since we spoke? - {{owner}}'),
+      c(72, 'Hi {first_name}, checking in like I promised. Have any questions come up since we spoke? - {{owner}}. Reply STOP to opt out.'),
       c(96, "No pressure, {first_name}. I'm keeping you in mind, and I'm here if you want to go over anything again."),
       c(168, "Hi {first_name}, I'll give you some space. When you're ready to pick this back up, just reply here."),
       o(720, 'About six weeks ago {first_name} said they wanted to think it over. Worth a personal check-in.'),
@@ -149,7 +149,7 @@ export const SEQUENCE_TEMPLATES: SequenceTemplate[] = [
     pattern: 'WFB-ARC-010',
     useWhen: "A client's or an agent's birthday. Needs a birthday field and a birthday trigger.",
     sms: [
-      c(0, 'Happy birthday, {first_name}! Wishing you a wonderful year ahead. - {{owner}}'),
+      c(0, 'Happy birthday, {first_name}! Wishing you a wonderful year ahead. - {{owner}}. Reply STOP to opt out.'),
       o(0, "It's {first_name}'s birthday today. A quick call means more than a text."),
     ],
     email: [
@@ -162,7 +162,7 @@ export const SEQUENCE_TEMPLATES: SequenceTemplate[] = [
     pattern: 'WFB-ARC-012',
     useWhen: 'A new recruit joining the team who still needs to get licensed. For team leaders.',
     sms: [
-      c(0, "Welcome to the team, {first_name}! I'm glad you're here. Your first step is getting licensed. Reply any time you have a question. - {{owner}}"),
+      c(0, "Welcome to the team, {first_name}! I'm glad you're here. Your first step is getting licensed. Reply any time you have a question. - {{owner}}. Reply STOP to opt out."),
       c(168, "Hi {first_name}, how is the licensing study going? Anything I can help with this week?"),
       o(168, "Check in with {first_name} on their licensing progress. It's been two weeks since they joined."),
       c(168, '{first_name}, three weeks in. If the exam is booked, let me know the date so I can help you prepare.'),

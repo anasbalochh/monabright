@@ -21,11 +21,11 @@ describe('every template keeps the rules', () => {
         if (channel !== 'sms') return;
         const first = steps.find((s) => s.audience === 'contact')!;
         expect(first.body).toMatch(/\{\{owner\}\}/);
-        // A recruit or a client already knows the owner; a lead may not — but
-        // every first text to someone who has not texted back carries STOP.
-        if (!['recruit_onboarding', 'birthday', 'no_show', 'thinking_it_over'].includes(t.id)) {
-          expect(first.body).toMatch(/Reply STOP to opt out/);
-        }
+        // Every first text carries STOP, whoever it is to. A recruit or a
+        // client knows the owner, but carriers ask for the opt-out on the
+        // first message of every program; seen in a Chrome run, a recruit
+        // check-in went out without one.
+        expect(first.body).toMatch(/Reply STOP to opt out/);
       });
 
       it(`${label}: an owner alert is written to the owner, about the contact`, () => {

@@ -212,7 +212,7 @@ export function Results({
         */}
         {session.remedies.length > 0 && (
           <div className="card">
-            <h2>What you said is wrong, and what I will build for it</h2>
+            <h2>What you told me is going wrong, and what I will build for it</h2>
             <p className="sub">In the order you said it hurts.</p>
             <div className="remedies">
               {session.remedies.map((r) => (
