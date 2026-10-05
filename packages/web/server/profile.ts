@@ -207,7 +207,7 @@ export async function remember(
     id: sessionId,
     startedAt: new Date(startedAt).toISOString(),
     lastAt: now,
-    turns: history.slice(-KEEP_TURNS).map((t) => ({ role: t.role, content: t.content.slice(0, 1200) })),
+    turns: history.slice(-KEEP_TURNS).map((t) => ({ role: t.role, content: redact(t.content).slice(0, 1200) })),
   };
   const conversations = [mine, ...others].sort((a, b) => b.lastAt.localeCompare(a.lastAt)).slice(0, KEEP_CONVERSATIONS);
 
@@ -268,4 +268,21 @@ async function seedBusiness(orgId: string, draft: DiagnosisDraft): Promise<void>
     ...(org.contact_phone ? { phone: org.contact_phone } : {}),
   };
   draft.merge({ business });
+}
+
+/**
+ * What memory never keeps.
+ *
+ * The coach brief: Sage never asks for, stores or confirms a phone number or
+ * an email — and never asks for a social security or card number. Memory
+ * kept the agent's words as typed, so a number they volunteered was stored,
+ * and read back to Sage in the next conversation's note. Masked here, before
+ * anything is written; the Builder collects contact details itself.
+ */
+export function redact(text: string): string {
+  return text
+    .replace(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g, '[email]')
+    .replace(/\b\d{3}-\d{2}-\d{4}\b/g, '[number]')
+    .replace(/\b(?:\d[ -]?){13,19}\b/g, '[number]')
+    .replace(/(?:\+?\d{1,3}[\s.-]?)?(?:\(\d{3}\)|\d{3})[\s.-]?\d{3}[\s.-]?\d{4}\b/g, '[phone]');
 }

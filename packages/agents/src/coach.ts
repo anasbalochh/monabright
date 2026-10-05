@@ -390,7 +390,9 @@ export function accountNote(
   lines.push(
     p.preferredName
       ? `They like to be called ${p.preferredName}. Greet them by it; never ask again. If they give you a different name, that one wins — it is kept for you.`
-      : 'You do not know what to call them yet. Ask once, after a warm hello; their answer is kept for you.',
+      : history.some((m) => m.role === 'assistant' && /\b(call you|your name)\b/i.test(m.content))
+        ? 'You asked what to call them and they did not give a name. Do not ask again; carry on warmly without one.'
+        : 'You do not know what to call them yet. Ask once, after a warm hello; their answer is kept for you.',
   );
   const known: string[] = [];
   if (p.isWfg === true) known.push('on WFG');
@@ -1718,23 +1720,50 @@ function profileGaps(account: CoachAccount): string[] {
  * need to save that name correction first". A plain statement of a name, or
  * a short answer straight after Sage asked for one, is kept here.
  */
-const NOT_A_NAME = new Set(['hey', 'hi', 'hello', 'yes', 'yeah', 'ok', 'okay', 'sure', 'just', 'its', "it's", 'im', "i'm", 'my', 'name', 'is', 'call', 'me', 'please', 'thanks', 'the', 'a', 'and', 'so', 'well', 'um', 'uh']);
+const NOT_A_NAME = new Set([
+  'hey', 'hi', 'hello', 'yes', 'yeah', 'yep', 'no', 'nah', 'ok', 'okay', 'sure', 'just', 'its', "it's", 'im', "i'm", 'i',
+  'my', 'name', 'is', 'call', 'me', 'please', 'thanks', 'thank', 'you', 'the', 'a', 'an', 'and', 'or', 'but', 'so',
+  'well', 'um', 'uh', 'hmm', 'back', 'later', 'tomorrow', 'today', 'tonight', 'now', 'again', 'when', 'whenever',
+  'anytime', 'sometime', 'if', 'at', 'on', 'in', 'out', 'up', 'down', 'over', 'about', 'after', 'before', 'by', 'for',
+  'to', 'with', 'from', 'of', 'not', 'never', 'always', 'really', 'maybe', 'crazy', 'whatever', 'anything',
+  'nothing', 'something', 'rather', 'prefer', 'skip', 'that', 'this', 'what', 'who', 'why', 'how', 'is', 'was',
+  'be', 'here', 'there', 'good', 'great', 'fine', 'agent', 'coach', 'sage', 'insurance', 'business',
+]);
 
+/**
+ * The name the agent just gave, or null.
+ *
+ * Strict on purpose: a wrong name saved is worse than a name not saved,
+ * because Sage then greets them by it. "They never call me back" is not a
+ * name, and neither is "I'd rather not say". Only:
+ *   - "call me X" / "I go by X" at the start of a sentence, "my name is X",
+ *     "it's actually X";
+ *   - or a short answer straight after Sage asked what to call them;
+ * and never a common English word.
+ */
 export function nameFrom(said: string, lastAsked: string): string | null {
   const text = said.trim();
-  const explicit = /\b(?:call me|my name is|my name's|i go by|you can call me|it's actually|actually it's)\s+([a-z][a-z'-]*(?:\s+[a-z][a-z'-]{1,})?)/i.exec(text);
-  let words: string[] = [];
+  if (!text || text.includes('?')) return null;
+  if (/\b(rather not|prefer not|don'?t|do not|won'?t|skip|no thanks|not telling)\b/i.test(text)) return null;
+
+  const explicit =
+    /(?:^|[.!,;]\s*|\b(?:just|please|you can|can|go ahead and)\s+)(?:call me|i go by)\s+([a-z][a-z'-]*(?:\s+[a-z][a-z'-]+)?)/i.exec(text) ??
+    /\bmy name(?:'s| is)\s+([a-z][a-z'-]*(?:\s+[a-z][a-z'-]+)?)/i.exec(text) ??
+    /\b(?:it'?s actually|actually it'?s|actually,? i'?m)\s+([a-z][a-z'-]*(?:\s+[a-z][a-z'-]+)?)/i.exec(text);
+
+  let words: string[];
   if (explicit) {
     words = explicit[1]!.split(/\s+/);
   } else if (/\b(call you|your name|what should i call|what do you go by)\b/i.test(lastAsked) && text.split(/\s+/).length <= 6) {
-    words = text.replace(/[^a-z'\s-]/gi, ' ').split(/\s+/).filter((w) => w && !NOT_A_NAME.has(w.toLowerCase()));
+    words = text.replace(/[^a-z'\s-]/gi, ' ').split(/\s+/);
   } else {
     return null;
   }
   // "Mona m o n a": the spelling after the name is not part of it.
-  words = words.filter((w) => w.length > 1 && !NOT_A_NAME.has(w.toLowerCase())).slice(0, 2);
-  if (!words.length) return null;
-  return words.map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(' ');
+  const kept = words.filter((w) => w.length > 1 && !NOT_A_NAME.has(w.toLowerCase())).slice(0, 2);
+  // The first word after "call me" has to be a name, not "back" or "later".
+  if (!kept.length || (explicit && NOT_A_NAME.has(words[0]!.toLowerCase()))) return null;
+  return kept.map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(' ');
 }
 
 async function keepName(
