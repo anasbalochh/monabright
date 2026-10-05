@@ -23,6 +23,34 @@ describe('what memory never keeps', () => {
   });
 });
 
+describe('what they say about their practice is kept once', () => {
+  const wfgQ = 'Let me ask — are you with WFG, or a different agency?';
+  it('keeps plain statements', async () => {
+    const { practiceFrom } = await import('../packages/agents/src/coach.js');
+    expect(practiceFrom("Yes WFG. I'm an Associate in Texas, been doing this about 8 months.", wfgQ)).toEqual({
+      isWfg: true,
+      contractLevel: 'Associate',
+      country: 'US',
+    });
+    expect(practiceFrom('yep', wfgQ)).toEqual({ isWfg: true });
+    expect(practiceFrom("No, I'm with Primerica", wfgQ)).toMatchObject({ isWfg: false, agency: 'Primerica' });
+    expect(practiceFrom("I'm an SMD, licensed in Texas, Oklahoma and LA", 'How is it going?')).toEqual({
+      contractLevel: 'Senior Marketing Director',
+      statesLicensed: ['TX', 'OK', 'LA'],
+      country: 'US',
+    });
+    expect(practiceFrom("I'm based in Ontario", 'Where are you?')).toEqual({ country: 'Canada' });
+  });
+  it('never keeps a question, a plan or a guess', async () => {
+    const { practiceFrom } = await import('../packages/agents/src/coach.js');
+    expect(practiceFrom('What do I need to do to get promoted to Senior Associate?', 'Anything else?')).toEqual({});
+    expect(practiceFrom("I'm thinking about joining WFG", 'What brings you here?')).toEqual({});
+    expect(practiceFrom("I'm getting licensed in Texas next month", 'Anything else?')).toEqual({});
+    expect(practiceFrom('I have a few clients in Texas', 'Anything else?')).toEqual({});
+    expect(practiceFrom('how much commission would I make at my level?', wfgQ)).toEqual({});
+  });
+});
+
 describe('a name is only taken when it is a name', () => {
   const asked = 'Before we get into anything, what should I call you?';
   it('keeps real names', async () => {

@@ -404,7 +404,7 @@ export function accountNote(
   if (p.lifeLicensed === false) known.push('not life licensed yet');
   if (p.buildingTeam === true) known.push(`building a team${p.teamSize ? ` (${p.teamSize} people now)` : ''}`);
   if (p.buildingTeam === false) known.push('not building a team');
-  if (known.length) lines.push(`From their sign-up profile (read-only — never ask for these): ${known.join('; ')}.`);
+  if (known.length) lines.push(`From their profile (read-only — never ask for these again): ${known.join('; ')}.`);
   if (p.isWfg == null) {
     // Asked once, lightly. Seen in a replay: an agent who answered something
     // else was asked three times, the third as "I need to know which agency
@@ -1176,6 +1176,7 @@ export async function runCoachTurn(
   }
   // Before the turn, so this very reply already uses the name just given.
   const named = deps.account ? await keepName(deps.account, history) : null;
+  if (deps.account) await keepPractice(deps.account, history, draft);
   const raw = await turn(
     deps,
     draft,
@@ -1631,8 +1632,8 @@ function withSay(schema: { properties?: Record<string, unknown> }): never {
       say: {
         type: 'string',
         description:
-          'What you say to the owner now: at most a short acknowledgement and your one question. ' +
-          'They read exactly this.',
+          'Your whole reply to them now, written the way "How you talk" describes — give something ' +
+          'before you ask, and at most one question. They read exactly this.',
       },
       ...(schema.properties ?? {}),
     },
@@ -1778,4 +1779,132 @@ async function keepName(
   await account.save({ preferredName: name });
   account.profile.preferredName = name;
   return { name, was };
+}
+
+/**
+ * On WFG or not, contract level, licensed states, country — kept by code when
+ * they say it plainly, the way the name is.
+ *
+ * Seen in a Chrome run: "Yes WFG. I'm an Associate in Texas" was answered,
+ * Sage replied in words and never called save_profile_fact, and nothing was
+ * kept, so the next conversation would have asked about WFG again. The brief
+ * says once, ever. Strict, because what is saved here is read back as their
+ * profile: only plain first-person statements, never a question ("how do I
+ * get to Senior Associate?") and never a plan ("thinking about joining WFG").
+ */
+const LEVEL =
+  'ceo marketing director|executive vice chairman|executive chairman|field chairman|executive marketing director|' +
+  'senior marketing director|marketing director|senior associate|training associate|associate|smd|emd|evc|md|sa|ta';
+const LEVEL_NAMES: Record<string, string> = {
+  smd: 'Senior Marketing Director',
+  emd: 'Executive Marketing Director',
+  evc: 'Executive Vice Chairman',
+  md: 'Marketing Director',
+  sa: 'Senior Associate',
+  ta: 'Training Associate',
+};
+const US_STATES: Record<string, string> = {
+  alabama: 'AL', alaska: 'AK', arizona: 'AZ', arkansas: 'AR', california: 'CA', colorado: 'CO', connecticut: 'CT',
+  delaware: 'DE', florida: 'FL', georgia: 'GA', hawaii: 'HI', idaho: 'ID', illinois: 'IL', indiana: 'IN', iowa: 'IA',
+  kansas: 'KS', kentucky: 'KY', louisiana: 'LA', maine: 'ME', maryland: 'MD', massachusetts: 'MA', michigan: 'MI',
+  minnesota: 'MN', mississippi: 'MS', missouri: 'MO', montana: 'MT', nebraska: 'NE', nevada: 'NV',
+  'new hampshire': 'NH', 'new jersey': 'NJ', 'new mexico': 'NM', 'new york': 'NY', 'north carolina': 'NC',
+  'north dakota': 'ND', ohio: 'OH', oklahoma: 'OK', oregon: 'OR', pennsylvania: 'PA', 'rhode island': 'RI',
+  'south carolina': 'SC', 'south dakota': 'SD', tennessee: 'TN', texas: 'TX', utah: 'UT', vermont: 'VT',
+  virginia: 'VA', washington: 'WA', 'west virginia': 'WV', wisconsin: 'WI', wyoming: 'WY',
+  'district of columbia': 'DC', 'puerto rico': 'PR',
+};
+const CANADA =
+  /\b(canada|ontario|quebec|british columbia|alberta|manitoba|saskatchewan|nova scotia|new brunswick|newfoundland|prince edward island)\b/i;
+const STATE_NAMES = Object.keys(US_STATES).sort((a, b) => b.length - a.length).join('|');
+
+export function practiceFrom(said: string, lastAsked: string): Partial<CoachAccount['profile']> {
+  const out: Partial<CoachAccount['profile']> = {};
+  // Statements only: a sentence that asks something states nothing.
+  const text = said
+    .split(/(?<=[.!?])\s+/)
+    .filter((s) => !s.trim().endsWith('?'))
+    .join(' ')
+    .trim();
+  if (!text) return out;
+
+  const wfg = /\b(wfg|world financial group)\b/i;
+  const askedWfg = wfg.test(lastAsked) && lastAsked.includes('?');
+  const notYet = /\b(not|no longer|never|used to|left|leaving|thinking|considering|joining|join|might|maybe|was|wish)\b[^.!?]{0,24}\b(wfg|world financial group)\b/i;
+  if (wfg.test(text) && !notYet.test(text)) {
+    if (
+      /^(yes|yeah|yep|yup|correct|right|i am|i'?m|im)\b/i.test(text) ||
+      /\b(i'?m|i am|we'?re|we are)\s+(?:with|in|at|part of|on)\s+(?:wfg|world financial group)\b/i.test(text) ||
+      /\b(?:a|an|my)\s+(?:wfg|world financial group)\b/i.test(text) ||
+      (askedWfg && text.split(/\s+/).length <= 12)
+    ) {
+      out.isWfg = true;
+    }
+  } else if (askedWfg) {
+    if (/^(yes|yeah|yep|yup|correct|that'?s right|i am)\b/i.test(text)) out.isWfg = true;
+    else if (/^(no|nope|nah|not)\b/i.test(text) || /^(?:i'?m|i am|we'?re)\s+(?:with|at|part of)\s+/i.test(text)) {
+      out.isWfg = false;
+      const agency = /\b(?:with|at|for)\s+([A-Z][\w&.'-]*(?:\s+[A-Z][\w&.'-]*){0,3})/.exec(text)?.[1];
+      if (agency && !/^(A|An|The|I|It|We|Another|Different)\b/.test(agency)) out.agency = agency;
+    }
+  }
+
+  const level =
+    new RegExp(`\\b(?:i'?m|i am|im)\\s+(?:currently\\s+|now\\s+|just\\s+|still\\s+|already\\s+)?(?:a|an)\\s+(?:wfg\\s+)?(${LEVEL})\\b`, 'i').exec(text) ??
+    new RegExp(`\\bmy (?:contract )?level is\\s+(?:an?\\s+)?(${LEVEL})\\b`, 'i').exec(text) ??
+    (/\b(contract level|what level|which level)\b/i.test(lastAsked) && text.split(/\s+/).length <= 8
+      ? new RegExp(`\\b(${LEVEL})\\b`, 'i').exec(text)
+      : null);
+  if (level) {
+    const l = level[1]!.toLowerCase();
+    out.contractLevel = LEVEL_NAMES[l] ?? l.replace(/\b\w/g, (c) => c.toUpperCase());
+  }
+
+  // Licensed states: only "licensed in …", and not "getting licensed in".
+  const licensed = /\blicensed (?:in|for)\s+([^.!?;]+)/i.exec(text);
+  if (licensed && !/\b(not|getting|get|want|plan|hope|going to|will be|trying)\b[^.!?]{0,15}licensed (?:in|for)/i.test(text)) {
+    const span = licensed[1]!;
+    const states = new Set<string>();
+    for (const m of span.matchAll(new RegExp(`\\b(${STATE_NAMES})\\b`, 'gi'))) states.add(US_STATES[m[1]!.toLowerCase()]!);
+    for (const m of span.matchAll(/\b([A-Z]{2})\b/g)) if (Object.values(US_STATES).includes(m[1]!)) states.add(m[1]!);
+    if (states.size) out.statesLicensed = [...states];
+  }
+
+  // Country, from where they say they are.
+  const where = /\b(?:i'?m|i am|im|i live|i work|based|located|living|we'?re|we are)\b[^.!?]{0,48}?\bin\s+(?:the\s+)?([a-z][a-z .]{1,30})/i.exec(text);
+  if (where && !/\blicensed\b/i.test(where[0])) {
+    const place = where[1]!.toLowerCase();
+    if (CANADA.test(place)) out.country = 'Canada';
+    else if (new RegExp(`^(${STATE_NAMES})\\b`).test(place) || /^(us|usa|u\.s\.?|united states|america|states)\b/.test(place)) out.country = 'US';
+  }
+  if (!out.country && /\bcanadian (?:agent|advisor|rep)\b|\bi'?m (?:in )?canad/i.test(text)) out.country = 'Canada';
+  if (out.statesLicensed?.length && !out.country) out.country = 'US';
+  return out;
+}
+
+async function keepPractice(
+  account: CoachAccount,
+  history: { role: string; content: string }[],
+  draft: DiagnosisDraft,
+): Promise<void> {
+  const said = [...history].reverse().find((m) => m.role === 'user')?.content ?? '';
+  const asked = history.filter((m) => m.role === 'assistant').at(-1)?.content ?? '';
+  const found = practiceFrom(said, asked);
+  const p = account.profile;
+  // Fills blanks only: what the agent entered on their profile is theirs.
+  const patch: Partial<CoachAccount['profile']> = {};
+  if (p.isWfg == null && typeof found.isWfg === 'boolean') {
+    patch.isWfg = found.isWfg;
+    if (!p.agency && found.agency) patch.agency = found.agency;
+  }
+  if (!p.country && found.country) patch.country = found.country;
+  if (!p.contractLevel && found.contractLevel) patch.contractLevel = found.contractLevel;
+  if (!p.statesLicensed?.length && found.statesLicensed?.length) patch.statesLicensed = found.statesLicensed;
+  if (!Object.keys(patch).length) return;
+  await account.save(patch);
+  Object.assign(account.profile, patch);
+  const practice: Record<string, unknown> = {};
+  if (patch.contractLevel) practice.contractLevel = patch.contractLevel;
+  if (patch.statesLicensed?.length) practice.statesLicensed = patch.statesLicensed;
+  if (Object.keys(practice).length) draft.merge({ practice });
 }
