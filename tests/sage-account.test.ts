@@ -96,11 +96,12 @@ describe('the handoff carries a brief', () => {
 });
 
 describe('the prompt is the coach brief', () => {
-  const prompt = coachSystemPrompt('text');
+  const prompt = coachSystemPrompt('text').replace(/\s+/g, ' ');
   it('lets them lead, never collects contact details, and follows the knowledge statuses', () => {
     expect(prompt).toMatch(/This is not a checklist/);
-    expect(prompt).toMatch(/You do not ask for, store or confirm a phone number, an email address or a\s+formal legal name/);
-    expect(prompt).toMatch(/pending_interview/);
+    // The client's own words, unchanged.
+    expect(prompt).toMatch(/You do not ask for, store, or confirm a phone number, an email address, or a\s+formal legal name/);
+    expect(prompt).toMatch(/Pending interview entries/);
     expect(prompt).toMatch(/Never quote a commission schedule percentage/);
     expect(prompt).toMatch(/say you are an AI/);
   });
