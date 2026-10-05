@@ -1909,6 +1909,8 @@ const US_STATES: Record<string, string> = {
 };
 const CANADA =
   /\b(canada|ontario|quebec|british columbia|alberta|manitoba|saskatchewan|nova scotia|new brunswick|newfoundland|prince edward island)\b/i;
+const AGENCIES =
+  /^(primerica|globe life|american income|ail|family first|symmetry|equis|experior|new york life|northwestern|state farm|allstate|farmers|mass ?mutual|bankers life|transamerica|nationwide|aflac|legacy|freedom|amerilife|integrity|senior life|hegemon|first financial|five rings|ffl)\b/i;
 const STATE_NAMES = Object.keys(US_STATES).sort((a, b) => b.length - a.length).join('|');
 
 export function practiceFrom(said: string, lastAsked: string): Partial<CoachAccount['profile']> {
@@ -1933,7 +1935,22 @@ export function practiceFrom(said: string, lastAsked: string): Partial<CoachAcco
     ) {
       out.isWfg = true;
     }
-  } else if (askedWfg) {
+  }
+  // Said plainly, asked or not: "not WFG", "I'm with Primerica". Seen in a
+  // Chrome run — "I'm with Primerica actually, not WFG" was not kept,
+  // because only an answer to Sage's own question counted.
+  const notWfg = /\b(?:not|no longer|never been)\s+(?:with\s+|in\s+|at\s+|on\s+|a\s+|part of\s+)?(?:wfg|world financial group)\b/i.test(text);
+  // "I'm with Primerica" — but "I'm at Starbucks" is not an agency, so a
+  // capitalised name only counts when the subject is agencies.
+  const named = /\b(?:[Ii]'?m|[Ii] am|[Ww]e'?re|[Ww]e are)\s+(?:actually\s+)?(?:with|at|part of)\s+([A-Z][\w&.'-]*(?:\s+[A-Z][\w&.'-]*){0,3})/.exec(text)?.[1];
+  const otherAgency =
+    named && (notWfg || askedWfg || AGENCIES.test(named) || /\b(agency|imo|marketing organi[sz]ation|company)\b/i.test(text))
+      ? named
+      : undefined;
+  if (out.isWfg === undefined && (notWfg || (otherAgency && !wfg.test(otherAgency)))) {
+    out.isWfg = false;
+    if (otherAgency && !wfg.test(otherAgency) && !/^(A|An|The|I|It|We|Another|Different)\b/.test(otherAgency)) out.agency = otherAgency;
+  } else if (out.isWfg === undefined && askedWfg) {
     if (/^(yes|yeah|yep|yup|correct|that'?s right|i am)\b/i.test(text)) out.isWfg = true;
     else if (/^(no|nope|nah|not)\b/i.test(text) || /^(?:i'?m|i am|we'?re)\s+(?:with|at|part of)\s+/i.test(text)) {
       out.isWfg = false;

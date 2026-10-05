@@ -40,6 +40,17 @@ describe('what they say about their practice is kept once', () => {
       country: 'US',
     });
     expect(practiceFrom("I'm based in Ontario", 'Where are you?')).toEqual({ country: 'Canada' });
+    // Said without being asked.
+    expect(
+      practiceFrom("ok fine. I'm with Primerica actually, not WFG, and I'm based in Ontario. How many hours of CE do I need each year?", 'What brought you in today?'),
+    ).toEqual({ isWfg: false, agency: 'Primerica', country: 'Canada' });
+    expect(practiceFrom("I'm with Primerica", 'How is it going?')).toMatchObject({ isWfg: false, agency: 'Primerica' });
+    expect(practiceFrom("I'm not with WFG", 'How is it going?')).toEqual({ isWfg: false });
+  });
+  it('a place is not an agency', async () => {
+    const { practiceFrom } = await import('../packages/agents/src/coach.js');
+    expect(practiceFrom("I'm at Starbucks right now", 'How is it going?')).toEqual({});
+    expect(practiceFrom("I'm with John from my team today", 'How is it going?')).toEqual({});
   });
   it('never keeps a question, a plan or a guess', async () => {
     const { practiceFrom } = await import('../packages/agents/src/coach.js');
