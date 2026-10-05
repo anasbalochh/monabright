@@ -454,7 +454,10 @@ export function App() {
           sessionId={session.mode === 'live' ? session.id : undefined}
           onAdd={addLead}
           onMove={moveLead}
-          onBack={() => setScreen(session.plan ? 'plan' : 'landing')}
+          // Sage, not the build receipt. The coach is the reason they come
+          // back — the brief: "they can come back with anything" — and from
+          // the CRM the only way to her was through an old plan screen.
+          onBack={restart}
         />
         </div>
       )}

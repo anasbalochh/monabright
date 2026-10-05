@@ -303,7 +303,7 @@ export function Leads({
             </div>
           )}
           <button className="crm-back" onClick={onBack}>
-            <Icon name="back" size={16} /> Back to the plan
+            <Icon name="chat" size={16} /> Talk to Sage
           </button>
         </div>
       </aside>

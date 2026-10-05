@@ -24,6 +24,7 @@ const PATHS = {
   trend: 'M4 16l5-5 4 4 7-7M15 8h5v5',
   target: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 16a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM12 12h.01',
   close: 'M6 6l12 12M18 6 6 18',
+  chat: 'M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v9a1.5 1.5 0 0 1-1.5 1.5H10l-4.5 4v-4A1.5 1.5 0 0 1 4 14.5z',
 } as const;
 
 export type IconName = keyof typeof PATHS;
