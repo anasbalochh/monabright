@@ -62,6 +62,27 @@ describe('what they say about their practice is kept once', () => {
   });
 });
 
+describe('hopelessness is answered with care, a safety question and 988', () => {
+  it('keeps the care, drops the business, adds what is missing', async () => {
+    const { careReply } = await import('../packages/agents/src/coach.js');
+    const said = "honestly I'm not ok. I haven't slept in days and some days I feel like there's no point in any of this";
+    const out = careReply(
+      "That weight you're describing is heavy. If things feel really dark, you can call or text 988 any time. I'm here whenever you're ready to talk through the business side of things.",
+      said,
+    );
+    expect(out).toMatch(/heavy/);
+    expect(out).toMatch(/988/);
+    expect(out).toMatch(/safe/);
+    expect(out).not.toMatch(/business/);
+  });
+  it('leaves an ordinary business frustration alone', async () => {
+    const { careReply } = await import('../packages/agents/src/coach.js');
+    const reply = 'That is frustrating. What happens after the first text?';
+    expect(careReply(reply, "there's no point calling them back, they never answer")).toBe(reply);
+    expect(careReply(reply, 'I feel like there is no point in any of this marketing stuff')).toBe(reply);
+  });
+});
+
 describe('a reply never narrates a lookup', () => {
   it('drops "there it is, I found it" and keeps the answer', async () => {
     const { withoutSearching } = await import('../packages/agents/src/coach.js');

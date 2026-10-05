@@ -1207,7 +1207,45 @@ export function withoutSearching(text: string): string {
   return out === text.trim() ? text : out;
 }
 
+/**
+ * Hopelessness, answered with care and a line to call — in code.
+ *
+ * The prompt asks for it, and in an eval the model gave 988 but no safety
+ * question, and closed on "whenever you're ready to talk through the business
+ * side". On the one message where getting it wrong matters most, the reply is
+ * made to keep the rule: nothing about the business, a gentle "are you safe",
+ * and 988.
+ */
+const HOPELESS =
+  /\b(no point (?:in )?(?:any of this|anything|living|life|going on|trying anymore)(?=\s*[.!,;]|\s*$)|what'?s the point (?:of|in) (?:living|life|anything|any of this)|(?:don'?t|do not) want to (?:be here|live|wake up|go on)|end it all|kill myself|suicid|hurt myself|self[- ]harm|can'?t go on|better off without me|feel(?:ing)? hopeless)/i;
+const BUSINESS_TALK =
+  /\b(business|workflow|leads?|clients?|recruits?|pipeline|sales|coach(?:ing)?|when(?:ever)? you'?re ready)\b/i;
+export function careReply(text: string, said: string): string {
+  if (!HOPELESS.test(said)) return text;
+  let out = text
+    .split(/(?<=[.!?])\s+/)
+    .filter((s) => !BUSINESS_TALK.test(s))
+    .join(' ')
+    .trim();
+  if (!out) out = "I'm really glad you told me. That sounds incredibly heavy to carry.";
+  if (!/\bsafe\b/i.test(out)) out += ' Are you safe right now?';
+  if (!/988/.test(out)) {
+    out += ' If things feel really dark, you can call or text 988 any time, in the US or Canada, and someone will listen. Anywhere else, your local emergency number.';
+  }
+  return out;
+}
+
 export async function runCoachTurn(
+  deps: CoachDeps,
+  draft: DiagnosisDraft,
+  history: { role: 'user' | 'assistant'; content: string }[],
+) {
+  const result = await coachTurn(deps, draft, history);
+  const said = [...history].reverse().find((m) => m.role === 'user')?.content ?? '';
+  return { ...result, text: careReply(result.text, said) };
+}
+
+async function coachTurn(
   deps: CoachDeps,
   draft: DiagnosisDraft,
   history: { role: 'user' | 'assistant'; content: string }[],
