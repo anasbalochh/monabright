@@ -155,6 +155,15 @@ describe('her machinery never reaches them', () => {
   });
 });
 
+describe('a reply starts with a capital, even after a quote', () => {
+  it('capitalises the first letter inside an opening quote', async () => {
+    const { withoutStockLines } = await import('../packages/agents/src/coach.js');
+    expect(withoutStockLines(`Here's the thing: "call me if you're interested" puts all the effort on them.`)).toBe(
+      `"Call me if you're interested" puts all the effort on them.`,
+    );
+  });
+});
+
 describe('no stock lines', () => {
   it('drops the line you could say to anyone and keeps what is about them', async () => {
     const { withoutStockLines } = await import('../packages/agents/src/coach.js');

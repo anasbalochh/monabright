@@ -119,6 +119,8 @@ export function useSpeech(): Speech {
   const [speaking, setSpeaking] = useState(false);
   const [listening, setListening] = useState(false);
   const recogRef = useRef<Recognition | null>(null);
+  /** The latest say(): an earlier one still waiting for voices is dropped. */
+  const sayToken = useRef(0);
   const voiceRef = useRef<SpeechSynthesisVoice | null>(null);
 
   // Voices load asynchronously, and on some browsers the first getVoices() is
@@ -160,8 +162,12 @@ export function useSpeech(): Speech {
     setSpeaking(true);
 
     // Wait for the voice list before the first word, so the first line is in
-    // the same voice as every other.
+    // the same voice as every other. Only the latest request speaks: seen in a
+    // Chrome run, opening Sage from the CRM asked twice while the voices
+    // loaded, and the greeting was queued twice.
+    const token = ++sayToken.current;
     void voicesReady().then(() => {
+      if (token !== sayToken.current) return;
       voiceRef.current = voiceRef.current ?? pickVoice();
       const utterance = new SpeechSynthesisUtterance(forSpeech(text));
       if (voiceRef.current) {

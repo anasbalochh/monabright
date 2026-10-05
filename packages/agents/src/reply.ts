@@ -32,6 +32,15 @@ export function polishReply(text: string, ctx: ReplyContext): string {
 }
 
 /**
+ * The first letter up, after any opening quote or bracket. Seen in a Chrome
+ * run: a stock opener taken off left '"call me if you're interested" puts all
+ * the effort on them' starting in lower case.
+ */
+function capitalise(text: string): string {
+  return text.replace(/^([\s"'“‘(\[]*)(\p{Ll})/u, (_, lead: string, ch: string) => lead + ch.toUpperCase());
+}
+
+/**
  * "Your business coach at Monabright" never reaches them. The client: the
  * intro is their business coach, here to guide them through their
  * challenges — not "coach at Monabright". Asked who made her, she may still
@@ -59,7 +68,7 @@ export function freshOpening(text: string, history: { role: string; content: str
   let rest = sentence ? trimmed.slice(sentence[0].length) : trimmed.replace(/^[^—–,:-]{0,24}[—–,:-]\s*/, '');
   if (rest.trim().length < 12) return text;
   rest = rest.trim();
-  return rest.charAt(0).toUpperCase() + rest.slice(1);
+  return capitalise(rest);
 }
 
 /**
@@ -77,7 +86,7 @@ export function withoutSearching(text: string): string {
     const m = SEARCHING.exec(out);
     if (!m || out.length - m[0].length < 12) break;
     out = out.slice(m[0].length).trim();
-    out = out.charAt(0).toUpperCase() + out.slice(1);
+    out = capitalise(out);
   }
   return out === text.trim() ? text : out;
 }
@@ -156,7 +165,7 @@ export function withoutStockLines(text: string): string {
   if (!m) return text;
   const rest = out.slice(m[0].length).trim();
   if (rest.length < 12) return text;
-  return rest.charAt(0).toUpperCase() + rest.slice(1);
+  return capitalise(rest);
 }
 
 /**
@@ -181,7 +190,7 @@ export function withoutMachinery(text: string): string {
   const sentences = out.split(/(?<=[.!?])\s+/);
   const clean = sentences.filter((s) => !/knowledge base|my notes|\blookup\b|look-up|\bdatabase\b/i.test(s));
   out = (clean.length ? clean : sentences).join(' ').trim();
-  return out.charAt(0).toUpperCase() + out.slice(1);
+  return capitalise(out);
 }
 
 /**
@@ -204,5 +213,5 @@ export function lessName(text: string, name: string | null | undefined, history:
     .replace(new RegExp(`,\\s*${esc}\\s*(?=[.!?,])`, 'g'), '')
     .replace(new RegExp(`\\s*[—–]\\s*${esc}\\s*(?=[.!?])`, 'g'), '')
     .trim();
-  return out.charAt(0).toUpperCase() + out.slice(1);
+  return capitalise(out);
 }
