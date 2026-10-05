@@ -114,6 +114,21 @@ describe('real distress is answered with care and nothing about the business', (
   });
 });
 
+describe('no stock lines', () => {
+  it('drops the line you could say to anyone and keeps what is about them', async () => {
+    const { withoutStockLines } = await import('../packages/agents/src/coach.js');
+    expect(
+      withoutStockLines("That's the pattern I hear from a lot of agents — good intentions, life happens, and suddenly it's been months."),
+    ).toBe("Good intentions, life happens, and suddenly it's been months.");
+    expect(withoutStockLines("That's a tough spot — you're doing the work at the BPM and they vanish.")).toBe(
+      "You're doing the work at the BPM and they vanish.",
+    );
+    expect(withoutStockLines('That pattern of guests vanishing after the BPM is fixable.')).toBe(
+      'That pattern of guests vanishing after the BPM is fixable.',
+    );
+  });
+});
+
 describe('a reply never narrates a lookup', () => {
   it('drops "there it is, I found it" and keeps the answer', async () => {
     const { withoutSearching } = await import('../packages/agents/src/coach.js');

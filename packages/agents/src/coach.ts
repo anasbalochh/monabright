@@ -1220,7 +1220,7 @@ export const FIRST_HELLO =
  */
 const ACK = /^(got it|perfect|great|okay|ok|alright|all right|sure|nice|awesome|love that|makes sense|understood|i hear you)\b/i;
 export function freshOpening(text: string, history: { role: string; content: string }[]): string {
-  text = withoutSearching(text);
+  text = withoutStockLines(withoutSearching(text));
   const recent = history.filter((m) => m.role === 'assistant').slice(-2);
   const always = /^(got it|perfect)\b/i.test(text.trim());
   if (!ACK.test(text.trim()) || (!always && !recent.some((m) => ACK.test(m.content.trim())))) return text;
@@ -1298,6 +1298,26 @@ export function careReply(text: string, said: string): string {
     .join(' ')
     .trim();
   return out || "I'm really glad you told me. That sounds like a lot to carry, and you don't have to carry it alone.";
+}
+
+/**
+ * Lines that could be said to anyone lose the stock part.
+ *
+ * The owner: it must never feel like a scripted AI. Seen in Chrome runs, in
+ * two different conversations: "That's the pattern I hear a lot —", "That's
+ * the pattern I hear from a lot of agents —", "That's a tough spot —". The
+ * prompt names them and the model still reaches for them. What follows the
+ * stock part is about this agent, so that is what stays.
+ */
+const STOCK =
+  /^(?:(?:that'?s|this is) (?:the|a) (?:pattern|thing|story) (?:i|we) (?:hear|see)(?: (?:a lot|all the time|so often|constantly))?(?: from (?:a lot of|so many|lots of|most) (?:agents|people))?|that'?s a (?:tough|hard|rough) (?:spot|one|place to be)|here'?s the thing)\s*(?:[—–:,.!-]+\s*)/i;
+export function withoutStockLines(text: string): string {
+  const out = text.trim();
+  const m = STOCK.exec(out);
+  if (!m) return text;
+  const rest = out.slice(m[0].length).trim();
+  if (rest.length < 12) return text;
+  return rest.charAt(0).toUpperCase() + rest.slice(1);
 }
 
 export async function runCoachTurn(
