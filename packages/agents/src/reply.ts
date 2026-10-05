@@ -24,7 +24,10 @@ export interface ReplyContext {
 }
 
 export function polishReply(text: string, ctx: ReplyContext): string {
-  let out = ctx.summary ? text : lessName(text, ctx.name, ctx.history);
+  // A reply written inside a tool call can arrive with its line breaks as the
+  // two characters "\n"; seen on screen in a Chrome run.
+  const lines = text.replace(/\\n/g, '\n');
+  let out = ctx.summary ? lines : lessName(lines, ctx.name, ctx.history);
   out = withoutMonabright(out);
   out = withoutMachinery(out);
   out = careReply(out, ctx.said);

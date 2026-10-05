@@ -174,6 +174,15 @@ describe('memory knows what was built, not only what was handed over', () => {
   });
 });
 
+describe('line breaks written as text become line breaks', () => {
+  it('turns a literal \\n into a new line', async () => {
+    const { polishReply } = await import('../packages/agents/src/coach.js');
+    expect(polishReply('That makes sense.\\n\\nHere is an idea.', { said: '', history: [] })).toBe(
+      'That makes sense.\n\nHere is an idea.',
+    );
+  });
+});
+
 describe('a reply starts with a capital, even after a quote', () => {
   it('capitalises the first letter inside an opening quote', async () => {
     const { withoutStockLines } = await import('../packages/agents/src/coach.js');
