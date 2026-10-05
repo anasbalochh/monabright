@@ -119,6 +119,8 @@ export function Talk({
   async function send() {
     const message = text.trim();
     if (!message || busy) return;
+    // Typed instead of spoken: the open mic must not send a second answer.
+    if (voice === 'browser') speech.hush();
     setMissed(false);
     setSent(message);
     setText('');

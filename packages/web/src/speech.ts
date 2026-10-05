@@ -148,6 +148,15 @@ export function useSpeech(): Speech {
   const say = useCallback((text: string, onDone?: () => void) => {
     if (!canSpeak() || !text.trim()) { onDone?.(); return; }
     window.speechSynthesis.cancel();
+    /**
+     * Never listen while she talks. Seen in a Chrome run: the agent typed an
+     * answer while the mic was still open, Sage spoke the reply ("Hasan, good
+     * to hear from you…"), and the mic heard her and sent "Kisan" as the
+     * agent's next message.
+     */
+    recogRef.current?.abort();
+    recogRef.current = null;
+    setListening(false);
     setSpeaking(true);
 
     // Wait for the voice list before the first word, so the first line is in
@@ -198,6 +207,9 @@ export function useSpeech(): Speech {
     let interim = '';
     let silence: ReturnType<typeof setTimeout> | null = null;
     let stopped = false;
+    // Cut off on purpose — she started speaking, or they typed instead. What
+    // was half-heard then is not an answer.
+    let aborted = false;
 
     const start = () => {
       recogRef.current?.abort();
@@ -220,12 +232,16 @@ export function useSpeech(): Speech {
         silence = setTimeout(() => recognition.stop(), QUIET_AFTER_SPEECH_MS);
       };
       recognition.onerror = (e: any) => {
-        if (e?.error === 'aborted') stopped = true;
+        if (e?.error === 'aborted') {
+          stopped = true;
+          aborted = true;
+        }
         if (e?.error === 'not-allowed' || e?.error === 'service-not-allowed') stopped = true;
       };
       recognition.onend = () => {
         if (silence) clearTimeout(silence);
-        recogRef.current = null;
+        if (recogRef.current === recognition) recogRef.current = null;
+        if (aborted) return;
         const heard = `${finals} ${interim}`.trim();
         if (heard) {
           setListening(false);
