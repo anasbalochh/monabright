@@ -1232,6 +1232,29 @@ const HOPELESS =
   /\b(no point (?:in )?(?:living|life|going on)\b|what'?s the point (?:of|in) (?:living|life)\b|(?:don'?t|do not) want to (?:be here anymore|live|wake up|go on living)|end it all|kill myself|suicid|hurt myself|self[- ]harm|better off without me)/i;
 const BUSINESS_TALK =
   /\b(business|workflow|leads?|clients?|recruits?|pipeline|sales|coach(?:ing)?|when(?:ever)? you'?re ready)\b/i;
+/**
+ * No hotline numbers. The owner's decision, after the client's brief: care
+ * first, someone they trust or a professional — and nothing else. The model
+ * sometimes added "a crisis line like 988" on its own; the clause, or the
+ * sentence it sits in, is taken out.
+ */
+const HOTLINE = /\b988\b|crisis (?:line|lifeline|hotline|text line)|hotline|helpline|lifeline/i;
+export function withoutHotline(text: string): string {
+  if (!HOTLINE.test(text)) return text;
+  const clause =
+    /\s*(?:,|—|–)?\s*(?:or\s+)?(?:you can\s+)?(?:call(?:ing)?\s+|text(?:ing)?\s+)?(?:a\s+|the\s+)?(?:crisis (?:line|lifeline|hotline|text line)|hotline|helpline|lifeline)(?:\s+like\s+988)?(?:\s*\([^)]*\))?(?:\s+if you need (?:it|one)(?: in the moment)?)?/gi;
+  // A sentence about a hotline goes; one that also points them to someone
+  // they trust keeps that and loses only the hotline.
+  const out = text
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => (HOTLINE.test(s) && /someone you trust|friend|family|counsel|professional/i.test(s) && !/\b988\b/.test(s) ? s.replace(clause, '') : s))
+    .filter((s) => !HOTLINE.test(s))
+    .join(' ')
+    .replace(/\s+([,.!?])/g, '$1')
+    .trim();
+  return out || "I'm really glad you told me. That sounds like a lot to carry, and you don't have to carry it alone.";
+}
+
 export function careReply(text: string, said: string): string {
   if (!HOPELESS.test(said)) return text;
   let out = text
@@ -1249,7 +1272,7 @@ export async function runCoachTurn(
 ) {
   const result = await coachTurn(deps, draft, history);
   const said = [...history].reverse().find((m) => m.role === 'user')?.content ?? '';
-  return { ...result, text: careReply(withoutMonabright(result.text), said) };
+  return { ...result, text: withoutHotline(careReply(withoutMonabright(result.text), said)) };
 }
 
 async function coachTurn(

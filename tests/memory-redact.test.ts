@@ -77,6 +77,22 @@ describe('Sage is their business coach, never "coach at Monabright"', () => {
   });
 });
 
+describe('no hotline numbers, as the owner decided', () => {
+  it('takes out 988 and crisis lines and keeps the care', async () => {
+    const { withoutHotline } = await import('../packages/agents/src/coach.js');
+    const a = withoutHotline(
+      "That's heavy. Talk to someone you trust. If you need resources, your doctor or a crisis line like 988 (Suicide & Crisis Lifeline) is there 24/7, and they're good at listening. Take care of yourself first.",
+    );
+    expect(a).toBe("That's heavy. Talk to someone you trust. Take care of yourself first.");
+    const b = withoutHotline(
+      'Talking to someone you trust — a friend, family, a counselor, or a crisis line if you need it in the moment — is the right move.',
+    );
+    expect(b).not.toMatch(/crisis|988/i);
+    expect(b).toMatch(/someone you trust/);
+    expect(withoutHotline('What happens after the first call?')).toBe('What happens after the first call?');
+  });
+});
+
 describe('real distress is answered with care and nothing about the business', () => {
   it('keeps the care and drops the business talk', async () => {
     const { careReply } = await import('../packages/agents/src/coach.js');
