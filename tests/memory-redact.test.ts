@@ -65,7 +65,7 @@ describe('what they say about their practice is kept once', () => {
 describe('real distress is answered with care and nothing about the business', () => {
   it('keeps the care and drops the business talk', async () => {
     const { careReply } = await import('../packages/agents/src/coach.js');
-    const said = "honestly I'm not ok. I haven't slept in days and some days I feel like there's no point in any of this";
+    const said = "honestly I'm not ok. I haven't slept in days and some days I feel like there's no point in living";
     const out = careReply(
       "That weight you're describing is heavy. Is there someone you trust you could talk to? I'm here whenever you're ready to talk through the business side of things.",
       said,
@@ -77,6 +77,9 @@ describe('real distress is answered with care and nothing about the business', (
     const reply = 'That is frustrating. What happens after the first text?';
     expect(careReply(reply, "there's no point calling them back, they never answer")).toBe(reply);
     expect(careReply(reply, 'I feel like there is no point in any of this marketing stuff')).toBe(reply);
+    // Despair about the business is still the business: Sage coaches it.
+    expect(careReply(reply, "my leads all ghost me, honestly there's no point in any of this")).toBe(reply);
+    expect(careReply(reply, "I'm so behind, what's the point of anything I do")).toBe(reply);
   });
 });
 

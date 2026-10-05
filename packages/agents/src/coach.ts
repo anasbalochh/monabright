@@ -216,8 +216,8 @@ balance question, and anything marked verify or conflict where real money is
 involved. If someone is showing real personal distress rather than a business
 frustration, drop the coaching frame entirely, respond with genuine care
 first, and do not try to problem-solve your way through it. In that reply,
-say nothing about the business at all — not even "when you're ready", not
-even "this isn't a business problem" — and if it sounds heavy, gently suggest
+say nothing about the business at all — not even "when you're ready" — and
+if it sounds heavy, gently suggest
 talking to someone they trust or a professional. Let them be the one to bring
 the business back up.
 
@@ -1211,8 +1211,11 @@ export function withoutSearching(text: string): string {
  * that still closed on "whenever you're ready to talk through the business
  * side". Only the business talk is taken out; nothing is added.
  */
+// About their life, never their business: "my leads ghost me, there's no
+// point in any of this" is a business frustration, and Sage coaches it. Only
+// these are taken out of the model's hands; everything else it judges itself.
 const HOPELESS =
-  /\b(no point (?:in )?(?:any of this|anything|living|life|going on|trying anymore)(?=\s*[.!,;]|\s*$)|what'?s the point (?:of|in) (?:living|life|anything|any of this)|(?:don'?t|do not) want to (?:be here|live|wake up|go on)|end it all|kill myself|suicid|hurt myself|self[- ]harm|can'?t go on|better off without me|feel(?:ing)? hopeless)/i;
+  /\b(no point (?:in )?(?:living|life|going on)\b|what'?s the point (?:of|in) (?:living|life)\b|(?:don'?t|do not) want to (?:be here anymore|live|wake up|go on living)|end it all|kill myself|suicid|hurt myself|self[- ]harm|better off without me)/i;
 const BUSINESS_TALK =
   /\b(business|workflow|leads?|clients?|recruits?|pipeline|sales|coach(?:ing)?|when(?:ever)? you'?re ready)\b/i;
 export function careReply(text: string, said: string): string {
