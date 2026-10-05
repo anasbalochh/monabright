@@ -1662,7 +1662,9 @@ export async function judge(
           // one of them could never be started, and the owner cannot tell
           // them apart on their own screen. Named apart here, in code: sending
           // it back cost a whole second Sonnet call, ~10 s of a summary turn.
-          parsed.data.requested.sequences = distinctNames(parsed.data.requested.sequences).map(withTemplateLength);
+          parsed.data.requested.sequences = distinctNames(
+            parsed.data.requested.sequences.map((q) => ({ ...q, name: withoutOwnerName(q.name, draft) })),
+          ).map(withTemplateLength);
 
           const declined = new Set(parsed.data.declinedByOwner);
           const missed = unaddressedPains(parsed.data.painPoints, parsed.data.requested).filter(
@@ -1760,6 +1762,19 @@ function deepMerge(
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+/**
+ * A follow-up is named for what it does, not who sends it: "Mona - Client
+ * Check-In" (seen in a Chrome run) is "Client Check-In". The messages are
+ * signed with their name already.
+ */
+function withoutOwnerName(name: string, draft: DiagnosisDraft): string {
+  const who = (draft.get() as { handoff?: { displayName?: string } }).handoff?.displayName?.trim();
+  if (!who) return name;
+  const esc = who.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const out = name.replace(new RegExp(`^${esc}(?:'s)?\\s*[-–—:]?\\s+`, 'i'), '').trim();
+  return out || name;
 }
 
 /**

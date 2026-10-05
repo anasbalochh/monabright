@@ -156,7 +156,7 @@ describe('a follow-up is built from the template its name points to', () => {
     const { submitPlanTool } = await import('../packages/agents/src/builder.js');
     const requested = { pipelines: [], sequences: [{ name: 'No-Show Recovery', channel: 'sms' as const, stepCount: 3 }], forms: [], dashboards: [], modules: [], trackTeam: false, customFields: [] };
     let accepted: any = null;
-    const out = (await submitPlanTool((p) => (accepted = p), requested, 'Reed Financial Group LLC', [], 'Marcus Reed', '713-555-0148').run({
+    const out = (await submitPlanTool((p) => (accepted = p), requested, 'Reed Financial Group LLC', [], 'Marcus Reed', '713-555-0148', '', '', ['New', 'No Show']).run({
       actions: [
         { actionId: 'consent.enable', input: {} },
         { actionId: 'sequence.create', input: { name: 'No-Show Recovery', channel: 'sms', template: 'custom', steps: [{ body: 'hi' }] } },
@@ -166,6 +166,22 @@ describe('a follow-up is built from the template its name points to', () => {
     const seq = accepted.actions.find((a: any) => a.actionId === 'sequence.create').input;
     expect(seq.steps[0].body).toMatch(/Marcus/);
     expect(seq.steps.every((s: any) => typeof s.waitHours === 'number')).toBe(true);
+    // And it starts when someone is marked a no-show, not on every new lead.
+    const trigger = accepted.actions.find((a: any) => a.actionId === 'trigger.create').input;
+    expect(trigger).toMatchObject({ kind: 'stage_change', onStage: 'No Show', sequenceName: 'No-Show Recovery' });
+  });
+
+  it('a follow-up for a moment with no stage to start on goes back with the stages to choose from', async () => {
+    const { submitPlanTool } = await import('../packages/agents/src/builder.js');
+    const requested = { pipelines: [], sequences: [{ name: 'Client Check-In', channel: 'sms' as const, stepCount: 2 }], forms: [], dashboards: [], modules: [], trackTeam: false, customFields: [] };
+    const out = (await submitPlanTool(() => {}, requested, 'Reed Financial Group LLC', [], 'Marcus Reed', '713-555-0148', '', '', ['New Guest', 'Contacted']).run({
+      actions: [
+        { actionId: 'consent.enable', input: {} },
+        { actionId: 'sequence.create', input: { name: 'Client Check-In', channel: 'sms', template: 'new_client' } },
+      ],
+    })) as { accepted: boolean; problems: string[] };
+    expect(out.accepted).toBe(false);
+    expect(out.problems.join(' ')).toMatch(/policy is issued[\s\S]*New Guest, Contacted/);
   });
 });
 

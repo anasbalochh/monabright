@@ -143,14 +143,27 @@ export const SEQUENCE_TEMPLATES: SequenceTemplate[] = [
     id: 'new_client',
     pattern: 'WFB-ARC-007',
     useWhen: 'A client whose policy has just been written. Starts when moved to a Won / Issued / Sold stage.',
+    /**
+     * The first three months after the sale, not the first week.
+     *
+     * It was two texts over seven days, while Sage told the agent what the
+     * brief describes — staying warm with a client long after the sale — and
+     * the summary promised "touches over the next year". Ninety days is as far
+     * as a sequence reaches (no gap over thirty days); the anniversary is the
+     * annual_review template's job.
+     */
     email: [
       c(0, "Hi {first_name},\n\nThank you for trusting {{business}}. I'm glad to be working with you.\n\nIf anything changes, such as your address, your beneficiaries, or a question about your policy, just reply to this email and I'll help.\n\n{{owner}}\n{{business}}", 'Welcome, {first_name}'),
-      c(72, "Hi {first_name},\n\nA quick check that everything is in order on your side. If any paperwork or questions came up, reply here and I'll sort it out.\n\n{{owner}}", 'Anything I can help with?'),
-      c(96, "Hi {first_name},\n\nIf you know someone who could use a hand looking at their coverage, I'm always glad to help. Thanks again for trusting me.\n\n{{owner}}\n{{business}}", 'Thank you again'),
+      c(168, "Hi {first_name},\n\nA quick check that everything is in order on your side. If any paperwork or questions came up, reply here and I'll sort it out.\n\n{{owner}}", 'Anything I can help with?'),
+      c(552, "Hi {first_name},\n\nIt's been about a month. I hope everything with your policy is as you expected. If anything in your life has changed, a new address, a new job, a new family member, tell me and I'll make sure your coverage still fits.\n\n{{owner}}", 'Checking in'),
+      c(720, "Hi {first_name},\n\nThank you again for trusting me. If you know someone who could use a hand looking at their coverage, I'm always glad to help.\n\n{{owner}}\n{{business}}", 'Thank you again'),
     ],
     sms: [
       c(0, "Hi {first_name}, it's {{owner}} with {{business}}. Thank you for trusting me with your coverage. If anything changes, just text me here. Reply STOP to opt out."),
-      c(168, "Hi {first_name}, a quick check that everything is in order. Any questions about your policy, just reply. - {{owner}}"),
+      c(168, 'Hi {first_name}, a quick check that everything is in order. Any questions about your policy, just reply. - {{owner}}'),
+      c(552, "Hi {first_name}, it's been about a month. Is everything with your policy as you expected? I'm here for any questions. - {{owner}}"),
+      c(720, "Hi {first_name}, {{owner}} here. If anything has changed lately, a new address, a new job, a new family member, tell me and I'll make sure your coverage still fits."),
+      c(720, "Hi {first_name}, thank you again for trusting me. If you know someone who could use a hand looking at their coverage, I'm always glad to help. - {{owner}}"),
     ],
   },
   {

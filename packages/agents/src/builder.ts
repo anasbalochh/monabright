@@ -448,6 +448,64 @@ function noun(key: string): string {
   return /polic|premium|appointment|lead|recruit|application|chargeback|agent/i.exec(key)?.[0]?.toLowerCase() ?? '';
 }
 
+/**
+ * Follow-ups that belong to a moment, not to a new lead.
+ *
+ * A sequence with no trigger is what every new lead starts on arrival. Seen
+ * in a Chrome run: a client check-in ("thank you for trusting me with your
+ * coverage") was built with no trigger, on an account whose pipeline was
+ * already there — the Builder did not know its stages — so every new lead
+ * would have been thanked for a policy they never bought. A follow-up made
+ * from one of these templates starts when someone reaches the stage it is
+ * for; the trigger is added here on a stage the account or this plan has, or
+ * the plan goes back with the stages to choose from.
+ */
+const STARTS_AT: Record<string, { stage: RegExp; moment: string }> = {
+  new_client: { stage: /\b(issued|won|sold|placed|in force|closed won|client)\b/i, moment: 'a policy is issued' },
+  no_show: { stage: /no[\s-]?show/i, moment: 'a lead misses an appointment' },
+  thinking_it_over: { stage: /thinking|quoted|undecided/i, moment: 'a lead asks for time to think' },
+};
+
+export function withStageTriggers(
+  actions: { actionId?: string; input?: unknown }[],
+  existingStages: string[],
+  ownerState = '',
+): string | null {
+  const planStages = actions
+    .filter((a) => a?.actionId === 'pipeline.create')
+    .flatMap((a) => ((a.input as { stages?: unknown })?.stages as string[] | undefined) ?? []);
+  const stages = [...new Set([...planStages, ...existingStages])];
+  for (const a of [...actions]) {
+    if (a?.actionId !== 'sequence.create') continue;
+    const seq = (a.input ?? {}) as { name?: string; channel?: 'sms' | 'email' };
+    const id = templateFor(seq.name ?? '', seq.channel ?? 'sms');
+    const rule = id ? STARTS_AT[id] : undefined;
+    if (!rule || !seq.name) continue;
+    const triggered = actions.some(
+      (t) => t?.actionId === 'trigger.create' && (t.input as { sequenceName?: string })?.sequenceName === seq.name,
+    );
+    if (triggered) continue;
+    const stage = stages.find((st) => rule.stage.test(st));
+    if (!stage) {
+      return (
+        `"${seq.name}" is for when ${rule.moment}, so it must start on that stage, not on every new lead. ` +
+        `Add trigger.create kind "stage_change" naming one of these stages: ${stages.join(', ') || '(none — add the stage to a pipeline in this plan)'}.`
+      );
+    }
+    actions.push({
+      actionId: 'trigger.create',
+      input: {
+        name: `Start ${seq.name}`.slice(0, 80),
+        kind: 'stage_change',
+        onStage: stage,
+        sequenceName: seq.name,
+        ...(ownerState ? { timezone: timezoneFor(ownerState) } : {}),
+      },
+    });
+  }
+  return null;
+}
+
 export function submitPlanTool(
   onAccept: (plan: BuildPlan) => void,
   requested?: Diagnosis['requested'],
@@ -459,6 +517,8 @@ export function submitPlanTool(
   displayName = '',
   /** The business's state, for the timezone a trigger and the quiet hours run in. */
   ownerState = '',
+  /** Stages already on the agent's CRM, which a trigger may start on. */
+  existingStages: string[] = [],
 ): Tool {
   return {
     name: 'submit_plan',
@@ -595,6 +655,14 @@ export function submitPlanTool(
           });
         }
       }
+      // Triggers added before the plan is parsed, so they are part of it; a
+      // missing stage is reported after the plan is checked against the
+      // summary, which is the first thing to fix if both are wrong.
+      const stageProblem = withStageTriggers(
+        (input as { actions?: { actionId?: string; input?: unknown }[] })?.actions ?? [],
+        existingStages,
+        ownerState,
+      );
       const parsed = BuildPlan.safeParse(input);
       if (!parsed.success) {
         return { accepted: false, problems: parsed.error.issues.map((i) => i.message) };
@@ -605,6 +673,7 @@ export function submitPlanTool(
         const extra = beyondRequest(parsed.data, requested);
         if (extra.length) return { accepted: false, problems: extra };
       }
+      if (stageProblem) return { accepted: false, problems: [stageProblem] };
       const check = previewPlan(parsed.data);
       if (!check.ok) return { accepted: false, problems: check.errors };
       onAccept(parsed.data);
@@ -615,6 +684,10 @@ export function submitPlanTool(
 
 export async function planBuild(db: OrgDb, diagnosis: Diagnosis): Promise<PlanResult> {
   let submitted: unknown = null;
+  // What the agent's CRM already has, so a trigger can start on it.
+  const existingStages = [
+    ...new Set(((await db.selectMany<{ name: string }>('stages', {}).catch(() => [])) as { name: string }[]).map((st) => st.name)),
+  ];
 
   const result = await runAgent({
     db,
@@ -659,6 +732,9 @@ export async function planBuild(db: OrgDb, diagnosis: Diagnosis): Promise<PlanRe
           'Here is the diagnosis. Produce the build plan.\n\n```json\n' +
           JSON.stringify(diagnosis, null, 2) +
           '\n```\n\n' +
+          (existingStages.length
+            ? `Stages already on the agent's CRM, which a trigger may start on: ${existingStages.join(', ')}.\n\n`
+            : '') +
           scenarioBrief(diagnosis),
       },
     ],
@@ -672,6 +748,7 @@ export async function planBuild(db: OrgDb, diagnosis: Diagnosis): Promise<PlanRe
         diagnosis.business.phone ?? '',
         diagnosis.handoff?.displayName ?? '',
         diagnosis.business.state ?? '',
+        existingStages,
       ),
     ],
   });
