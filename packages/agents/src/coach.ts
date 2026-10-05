@@ -1159,6 +1159,20 @@ export function summaryReply(draft: DiagnosisDraft, channel: 'text' | 'voice' = 
  * through their challenges — not "your coach at Monabright", which is how
  * the model kept putting it. Fixed also means the very first line is instant.
  */
+export function firstHelloTo(name: string): string {
+  return `Hi ${name}, I'm Sage — your business coach, here to guide you through your challenges. What's on your mind today?`;
+}
+
+/**
+ * "Your business coach at Monabright" never reaches them. The client: the
+ * intro is their business coach, here to guide them through their
+ * challenges — not "coach at Monabright". Asked who made her, she may still
+ * say Monabright; only the job title loses the company name.
+ */
+export function withoutMonabright(text: string): string {
+  return text.replace(/\b(coach)\s*,?\s+(?:here\s+)?(?:at|with|from|for)\s+Monabright(?:\s+AI)?\b/gi, '$1');
+}
+
 export const FIRST_HELLO =
   "Hi, I'm Sage — your business coach, here to guide you through your challenges. Before we get into anything, what should I call you?";
 
@@ -1235,7 +1249,7 @@ export async function runCoachTurn(
 ) {
   const result = await coachTurn(deps, draft, history);
   const said = [...history].reverse().find((m) => m.role === 'user')?.content ?? '';
-  return { ...result, text: careReply(result.text, said) };
+  return { ...result, text: careReply(withoutMonabright(result.text), said) };
 }
 
 async function coachTurn(
@@ -1245,6 +1259,12 @@ async function coachTurn(
 ) {
   if (!history.length && deps.account && !deps.account.profile.preferredName) {
     return { runId: '', text: FIRST_HELLO, messages: [], costUsd: 0 };
+  }
+  // Known name, never met: the same fixed introduction, with their name. Seen
+  // on voice: left to the model it said "your business coach here at
+  // Monabright" — the line the client asked to be rid of.
+  if (!history.length && deps.account?.profile.preferredName && !deps.account.earlier.length) {
+    return { runId: '', text: firstHelloTo(deps.account.profile.preferredName), messages: [], costUsd: 0 };
   }
   // Before the turn, so this very reply already uses the name just given.
   const named = deps.account ? await keepName(deps.account, history) : null;

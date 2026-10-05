@@ -62,6 +62,21 @@ describe('what they say about their practice is kept once', () => {
   });
 });
 
+describe('Sage is their business coach, never "coach at Monabright"', () => {
+  it('drops the company from the job title only', async () => {
+    const { withoutMonabright, firstHelloTo } = await import('../packages/agents/src/coach.js');
+    expect(withoutMonabright("Hey Hasan, I'm Sage — your business coach here at Monabright. What's going on?")).toBe(
+      "Hey Hasan, I'm Sage — your business coach. What's going on?",
+    );
+    expect(withoutMonabright("I'm an AI — Monabright built me to be a coach for insurance agents.")).toBe(
+      "I'm an AI — Monabright built me to be a coach for insurance agents.",
+    );
+    expect(firstHelloTo('Hasan')).toBe(
+      "Hi Hasan, I'm Sage — your business coach, here to guide you through your challenges. What's on your mind today?",
+    );
+  });
+});
+
 describe('real distress is answered with care and nothing about the business', () => {
   it('keeps the care and drops the business talk', async () => {
     const { careReply } = await import('../packages/agents/src/coach.js');
