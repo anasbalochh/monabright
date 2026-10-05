@@ -122,12 +122,21 @@ describe('the sign-up profile form is checked, not trusted', () => {
 });
 
 describe('a name, once known, is not saved every turn', () => {
-  it('the name tools are only offered while the name is unknown, or when the agent talks about it', () => {
+  it('the workflow name is saved only when they have just said it', async () => {
     const known = account({ preferredName: 'Anas', workflowDisplayName: 'Anas' });
-    const names = (said: string[]) => coachTools(new DiagnosisDraft(), undefined, said, known).map((t) => t.name);
-    expect(names(['My recruits go quiet after two weeks.'])).not.toContain('save_preferred_name');
-    expect(names(['My recruits go quiet after two weeks.'])).not.toContain('save_workflow_display_name');
-    expect(names(['Actually, call me Anas B.'])).not.toContain('save_preferred_name');
+    const tool = (said: string[]) =>
+      coachTools(new DiagnosisDraft(), undefined, said, known).find((t) => t.name === 'save_workflow_display_name')!;
+    expect(coachTools(new DiagnosisDraft(), undefined, ['x'], known).map((t) => t.name)).not.toContain('save_preferred_name');
+    await tool(['My recruits go quiet after two weeks.']).run({ name: 'Recruits' });
+    expect(known.profile.workflowDisplayName).toBe('Anas');
+    await tool(['Sign them as Anas Baloch please']).run({ name: 'Anas Baloch' });
+    expect(known.profile.workflowDisplayName).toBe('Anas Baloch');
+  });
+
+  it('the tool list is the same on every turn, so the prompt cache holds', () => {
+    const acc = account({ preferredName: 'Anas' });
+    const names = (said: string[], asked = '') => coachTools(new DiagnosisDraft(), undefined, said, acc, asked).map((t) => t.name);
+    expect(names(['My recruits go quiet.'])).toEqual(names(['Just Anas is fine.'], 'Your first name or your full formal name?'));
   });
 
   it('a name change is kept by code', async () => {
@@ -140,16 +149,18 @@ describe('a blank in the sign-up profile is filled from the conversation, once',
   it('saves whether they are on WFG, and never overwrites what they entered', async () => {
     const acc = account({ preferredName: 'Anas', contractLevel: 'MD' });
     const tool = coachTools(new DiagnosisDraft(), undefined, [], acc).find((t) => t.name === 'save_profile_fact')!;
-    expect(tool.description).toMatch(/on WFG or not/);
+    expect(tool.description).toMatch(/on WFG/);
     await tool.run({ isWfg: true, country: 'United States', contractLevel: 'SMD', statesLicensed: ['tx', 'Texas'] });
     expect(acc.saved).toEqual([{ isWfg: true, country: 'United States', statesLicensed: ['TX'] }]);
     expect(acc.profile.contractLevel).toBe('MD');
     expect(accountNote(acc)).not.toMatch(/Whether they are on WFG is not known/);
   });
 
-  it('is not offered once the profile is complete', () => {
+  it('changes nothing once the profile is complete', async () => {
     const full = account({ isWfg: true, country: 'United States', contractLevel: 'SMD', statesLicensed: ['TX'] });
-    expect(coachTools(new DiagnosisDraft(), undefined, [], full).map((t) => t.name)).not.toContain('save_profile_fact');
+    const tool = coachTools(new DiagnosisDraft(), undefined, [], full).find((t) => t.name === 'save_profile_fact')!;
+    await tool.run({ isWfg: false, contractLevel: 'MD' });
+    expect(full.saved).toEqual([]);
   });
 });
 

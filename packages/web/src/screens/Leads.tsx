@@ -84,7 +84,6 @@ export function Leads({
   busy,
   sessionId,
   owner,
-  business,
   formUrl,
   onAdd,
   onMove,
@@ -95,7 +94,6 @@ export function Leads({
   /** Only live sessions have a schedule; demo mode has no database to read. */
   sessionId?: string;
   owner?: string;
-  business?: string;
   /** The public lead form, once the build has published one. */
   formUrl?: string | null;
   onAdd(
@@ -352,7 +350,6 @@ export function Leads({
               board={board}
               members={team}
               owner={called ?? owner}
-              business={business}
               onGo={(t) => setLayout(t)}
             />
             <button

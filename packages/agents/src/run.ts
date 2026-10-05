@@ -337,7 +337,9 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
         // while the text is byte-identical, so the knowledge layer is treated
         // as a stable artifact — no interpolation, no trailing whitespace
         // drift, no reordered tool definitions.
-        system: [{ type: 'text', text: opts.system, cache_control: { type: 'ephemeral' } }],
+        // An hour, not five minutes: the same prompt serves every agent, and
+        // an agent who pauses to think must not pay to write it again.
+        system: [{ type: 'text', text: opts.system, cache_control: { type: 'ephemeral', ttl: '1h' } }],
         tools: tools.map((t) => ({
           name: t.name,
           description: t.description,

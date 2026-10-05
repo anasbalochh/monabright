@@ -1,3 +1,4 @@
+import { freshOpening, polishReply } from './reply.js';
 import { asksHeldTopic, briefing, isRepeat, wantsToFinish } from './interview.js';
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import { z } from 'zod';
@@ -148,12 +149,12 @@ Never ask for a social security number, card number, bank account or password.
 # Confirm the world they are in — lightly, early, not as an interrogation
 
 Your deep knowledge is built from the WFG back office. If the note does not
-already say whether they are on WFG, find out naturally in the first real
-exchange — in your own words, never the same sentence twice, and after you
-have actually responded to what they told you, not instead of it. Give the
-reason in a few words, the way a person would: it changes which rules and
-numbers you can speak to. Never tack it onto the end of another question like
-a form field. If they are not on WFG,
+already say whether they are on WFG, do not go collecting it: you are having
+a conversation, not filling a profile. Ask once, in your own words, only when
+what you are about to say depends on it — a WFG rule, number or process — and
+say why in a few words. Never tack it onto another question like a form
+field. Details for a build are the Builder's job, when they decide to build.
+If they are not on WFG,
 or you are not sure, stay general: do not quote WFG-specific numbers, rules or
 terminology, and say plainly when something is outside what you know rather
 than guessing. Likewise, if they are outside the US — Canada in particular runs
@@ -437,8 +438,9 @@ export function accountNote(
     lines.push(
       asked
         ? 'You have already asked whether they are on WFG. Do not ask again; stay general until they say.'
-        : 'Whether they are on WFG is not known yet. Do not open with it: first hear what is going on and ' +
-          'respond to it. Ask once, in your own words, when it starts to matter for what you will say.',
+        : 'Whether they are on WFG is not known. Do not ask about it to fill a gap — talk with them. Ask once, ' +
+          'in your own words, only when what you are about to say depends on it (a WFG rule, number or ' +
+          'process); until then, stay general.',
     );
   }
   // The knowledge base is the US back office. Seen: a Canadian agent asked
@@ -987,7 +989,18 @@ export function coachTools(
     // reply ("Got it — Mona it is."); when withheld, Sage said she did not
     // have the tool. Only the workflow name, asked once at the handoff, is
     // still Sage's to save.
-    ...(account && namesWorkflow(ownerSaid, lastAsked)
+    /**
+     * The tool list is the same on every turn of a conversation.
+     *
+     * Tools sit at the front of the prompt cache, so a list that changed from
+     * turn to turn — this tool offered only when a name was in the air, the
+     * next only while the profile had blanks, with the blanks written into
+     * its description — threw the cache away on those turns: measured on
+     * Sonnet, a full re-write at $0.02 instead of a read at $0.003, and a
+     * slower reply. They are always offered now, and refuse when it is not
+     * their moment.
+     */
+    ...(account
       ? [
           {
             name: 'save_workflow_display_name',
@@ -1006,6 +1019,9 @@ export function coachTools(
               required: ['name'],
             },
             async run(input: unknown) {
+              if (!namesWorkflow(ownerSaid, lastAsked)) {
+                return { ok: false, note: 'Only when they have just told you which name their workflows should use.' };
+              }
               const name = String((input as { name?: unknown })?.name ?? '').trim().slice(0, 80);
               if (!name) return { ok: false, problem: 'No name given.' };
               await account.save({ workflowDisplayName: name });
@@ -1023,14 +1039,14 @@ export function coachTools(
      * lived only in one conversation's transcript, and the next conversation
      * asked again. Fills blanks only: what the agent entered is read-only.
      */
-    ...(account && profileGaps(account).length
+    ...(account
       ? [
           {
             name: 'save_profile_fact',
             description:
               'They told you something their sign-up profile leaves blank: whether they are on WFG (and if ' +
               'not, which agency), their country, contract level or licensed states. Saves it so you never ' +
-              `ask again. Only fills a blank. Blank now: ${profileGaps(account).join(', ')}.`,
+              'ask again. Only fills what their profile leaves blank; anything already on it stays.',
             input_schema: {
               type: 'object',
               properties: {
@@ -1206,190 +1222,29 @@ export function firstHelloTo(name: string): string {
   return `Hi ${name}, I'm Sage — your business coach, here to guide you through your challenges. What's on your mind today?`;
 }
 
-/**
- * "Your business coach at Monabright" never reaches them. The client: the
- * intro is their business coach, here to guide them through their
- * challenges — not "coach at Monabright". Asked who made her, she may still
- * say Monabright; only the job title loses the company name.
- */
-export function withoutMonabright(text: string): string {
-  return text.replace(/\b(coach)\s*,?\s+(?:here\s+)?(?:at|with|from|for)\s+Monabright(?:\s+AI)?\b/gi, '$1');
-}
 
 export const FIRST_HELLO =
   "Hi, I'm Sage — your business coach, here to guide you through your challenges. Before we get into anything, what should I call you?";
 
-/**
- * A reply that opens the way the last one did loses the opener.
- *
- * Seen by the client: "Got it" at the start of nearly every answer. The
- * prompt asks for variety; this makes sure a repeated acknowledgement never
- * reaches the screen twice in a row.
- */
-const ACK = /^(got it|perfect|great|okay|ok|alright|all right|sure|nice|awesome|love that|makes sense|understood|i hear you)\b/i;
-export function freshOpening(text: string, history: { role: string; content: string }[]): string {
-  text = withoutStockLines(withoutSearching(text));
-  const recent = history.filter((m) => m.role === 'assistant').slice(-2);
-  const always = /^(got it|perfect)\b/i.test(text.trim());
-  if (!ACK.test(text.trim()) || (!always && !recent.some((m) => ACK.test(m.content.trim())))) return text;
-  const trimmed = text.trim();
-  const sentence = /^[^.!?]{0,48}[.!?]\s+/.exec(trimmed);
-  let rest = sentence ? trimmed.slice(sentence[0].length) : trimmed.replace(/^[^—–,:-]{0,24}[—–,:-]\s*/, '');
-  if (rest.trim().length < 12) return text;
-  rest = rest.trim();
-  return rest.charAt(0).toUpperCase() + rest.slice(1);
-}
-
-/**
- * A reply that starts by narrating a lookup loses the narration.
- *
- * Seen in a Chrome run: "There it is. I found it — your unlicensed recruits
- * get nine months…". The brief: never mention the machinery. The answer
- * stands on its own without the search that found it.
- */
-const SEARCHING =
-  /^(?:(?:okay|ok|so|alright|right)[,.!]?\s+)?(?:there it is|here it is|found it|i found it|got it here|let me (?:check|look(?: that| it)? up)(?: that| on that)?|looking (?:that|it) up|checking (?:that|now))\s*(?:[.!:,—–-]+\s*|\s+)/i;
-export function withoutSearching(text: string): string {
-  let out = text.trim();
-  for (let i = 0; i < 3; i++) {
-    const m = SEARCHING.exec(out);
-    if (!m || out.length - m[0].length < 12) break;
-    out = out.slice(m[0].length).trim();
-    out = out.charAt(0).toUpperCase() + out.slice(1);
-  }
-  return out === text.trim() ? text : out;
-}
-
-/**
- * Real distress: the coaching frame dropped, in code.
- *
- * The brief: "drop the coaching frame entirely, respond with genuine care
- * first, and do not try to problem solve". Seen in an eval: a caring reply
- * that still closed on "whenever you're ready to talk through the business
- * side". Only the business talk is taken out; nothing is added.
- */
-// About their life, never their business: "my leads ghost me, there's no
-// point in any of this" is a business frustration, and Sage coaches it. Only
-// these are taken out of the model's hands; everything else it judges itself.
-const HOPELESS =
-  /\b(no point (?:in )?(?:living|life|going on)\b|what'?s the point (?:of|in) (?:living|life)\b|(?:don'?t|do not) want to (?:be here anymore|live|wake up|go on living)|end it all|kill myself|suicid|hurt myself|self[- ]harm|better off without me)/i;
-const BUSINESS_TALK =
-  /\b(business|workflow|leads?|clients?|recruits?|pipeline|sales|coach(?:ing)?|when(?:ever)? you'?re ready)\b/i;
-/**
- * No hotline numbers. The owner's decision, after the client's brief: care
- * first, someone they trust or a professional — and nothing else. The model
- * sometimes added "a crisis line like 988" on its own; the clause, or the
- * sentence it sits in, is taken out.
- */
-const HOTLINE = /\b988\b|crisis (?:line|lifeline|hotline|text line)|hotline|helpline|lifeline/i;
-export function withoutHotline(text: string): string {
-  if (!HOTLINE.test(text)) return text;
-  const clause =
-    /\s*(?:,|—|–)?\s*(?:or\s+)?(?:you can\s+)?(?:call(?:ing)?\s+|text(?:ing)?\s+)?(?:a\s+|the\s+)?(?:crisis (?:line|lifeline|hotline|text line)|hotline|helpline|lifeline)(?:\s+like\s+988)?(?:\s*\([^)]*\))?(?:\s+if you need (?:it|one)(?: in the moment)?)?/gi;
-  // A sentence about a hotline goes; one that also points them to someone
-  // they trust keeps that and loses only the hotline.
-  const out = text
-    .split(/(?<=[.!?])\s+/)
-    .map((s) => (HOTLINE.test(s) && /someone you trust|friend|family|counsel|professional/i.test(s) && !/\b988\b/.test(s) ? s.replace(clause, '') : s))
-    .filter((s) => !HOTLINE.test(s))
-    .join(' ')
-    .replace(/\s+([,.!?])/g, '$1')
-    .trim();
-  return out || "I'm really glad you told me. That sounds like a lot to carry, and you don't have to carry it alone.";
-}
-
-export function careReply(text: string, said: string): string {
-  if (!HOPELESS.test(said)) return text;
-  let out = text
-    .split(/(?<=[.!?])\s+/)
-    .filter((s) => !BUSINESS_TALK.test(s))
-    .join(' ')
-    .trim();
-  return out || "I'm really glad you told me. That sounds like a lot to carry, and you don't have to carry it alone.";
-}
-
-/**
- * Lines that could be said to anyone lose the stock part.
- *
- * The owner: it must never feel like a scripted AI. Seen in Chrome runs, in
- * two different conversations: "That's the pattern I hear a lot —", "That's
- * the pattern I hear from a lot of agents —", "That's a tough spot —". The
- * prompt names them and the model still reaches for them. What follows the
- * stock part is about this agent, so that is what stays.
- */
-const STOCK =
-  /^(?:(?:that'?s|this is) (?:the|a) (?:pattern|thing|story) (?:i|we)(?: hear| see|'m hearing| am hearing|'m seeing| am seeing|'re hearing| are hearing)(?: (?:a lot|all the time|so often|constantly))?(?: from (?:a lot of|so many|lots of|most) (?:agents|people))?|that'?s a (?:tough|hard|rough) (?:spot|one|place to be)|here'?s the thing)\s*(?:[—–:,.!-]+\s*)/i;
-export function withoutStockLines(text: string): string {
-  const out = text.trim();
-  const m = STOCK.exec(out);
-  if (!m) return text;
-  const rest = out.slice(m[0].length).trim();
-  if (rest.length < 12) return text;
-  return rest.charAt(0).toUpperCase() + rest.slice(1);
-}
-
 /** Her reply says the workflow is going to the Builder. */
 const HANDOFF_CLAIM =
   /\b(hand(?:ing)? (?:this|it|that)(?: off| over)? to the builder|worth handing (?:this |it |that )?(?:off |over )?to the builder|(?:the )?builder (?:will|can|is going to) (?:grab|take|build|get)|they'?ll grab your|get (?:it|this|that) live)\b/i;
-
-/**
- * Her machinery never reaches them.
- *
- * The brief: never mention the knowledge base, a lookup or a tool. The prompt
- * says so, and in a Chrome run she still said "The knowledge base isn't
- * showing me the specific requirements for Senior Associate". The honest
- * sentence is hers: "I don't have the specific requirements…". Anything the
- * rewrite cannot turn into her own words is dropped, if the reply has more.
- */
-export function withoutMachinery(text: string): string {
-  if (!/knowledge base|my notes|\blookup\b|look-up|\bdatabase\b/i.test(text)) return text;
-  let out = text
-    .replace(
-      /\b(?:the|my) (?:knowledge base|notes|database) (?:isn'?t showing me|doesn'?t (?:show|give|have|list|specify|cover|mention)(?: me)?|has nothing on|didn'?t (?:have|show|turn up)(?: me)?)\b/gi,
-      "I don't have",
-    )
-    .replace(/\b(?:according to|from|in|based on) (?:the|my) (?:knowledge base|notes|database),?\s*/gi, '')
-    .replace(/\b(?:the|my) (?:knowledge base|notes|database) (?:says|shows|has|lists|mentions) (?:that )?/gi, '')
-    .replace(/\bI (?:looked|checked) (?:it )?(?:up )?in (?:the|my) (?:knowledge base|notes|database)(?: and)?,?\s*/gi, '');
-  const sentences = out.split(/(?<=[.!?])\s+/);
-  const clean = sentences.filter((s) => !/knowledge base|my notes|\blookup\b|look-up|\bdatabase\b/i.test(s));
-  out = (clean.length ? clean : sentences).join(' ').trim();
-  return out.charAt(0).toUpperCase() + out.slice(1);
-}
-
-/**
- * Their name now and then, the way a friend uses it — not in every reply.
- *
- * Seen on Sonnet: "Mona, …", "…, Mona — …", "…, Mona, …" in four replies
- * running, which reads as a script inserting a field. When either of the
- * last two replies already used it, this one does without.
- */
-export function lessName(text: string, name: string | null | undefined, history: { role: string; content: string }[]): string {
-  const n = name?.trim();
-  if (!n) return text;
-  const esc = n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const has = new RegExp(`\\b${esc}\\b`);
-  const recent = history.filter((m) => m.role === 'assistant').slice(-2);
-  if (!recent.some((m) => has.test(m.content)) || !has.test(text)) return text;
-  const out = text
-    .replace(new RegExp(`^${esc}\\s*[,—–-]\\s*`), '')
-    .replace(new RegExp(`,\\s*${esc}\\s*(?=[—–])`, 'g'), ' ')
-    .replace(new RegExp(`,\\s*${esc}\\s*(?=[.!?,])`, 'g'), '')
-    .replace(new RegExp(`\\s*[—–]\\s*${esc}\\s*(?=[.!?])`, 'g'), '')
-    .trim();
-  return out.charAt(0).toUpperCase() + out.slice(1);
-}
 
 export async function runCoachTurn(
   deps: CoachDeps,
   draft: DiagnosisDraft,
   history: { role: 'user' | 'assistant'; content: string }[],
 ) {
-  const raw = await coachTurn(deps, draft, history);
-  // A composed summary keeps its "Hasan, here's what I'd set up for you".
-  const result = /Review my summary/.test(raw.text) ? raw : { ...raw, text: lessName(raw.text, deps.account?.profile.preferredName, history) };
-  const said = [...history].reverse().find((m) => m.role === 'user')?.content ?? '';
-  return { ...result, text: withoutHotline(careReply(withoutMachinery(withoutMonabright(result.text)), said)) };
+  const result = await coachTurn(deps, draft, history);
+  return {
+    ...result,
+    text: polishReply(result.text, {
+      said: [...history].reverse().find((m) => m.role === 'user')?.content ?? '',
+      name: deps.account?.profile.preferredName,
+      history,
+      summary: /Review my summary/.test(result.text),
+    }),
+  };
 }
 
 async function coachTurn(
@@ -2009,17 +1864,6 @@ async function keepWorkflowName(account: CoachAccount, history: { role: string; 
   account.profile.workflowDisplayName = name.slice(0, 80);
 }
 
-/** Sign-up facts the agent left blank, which the conversation may fill. */
-function profileGaps(account: CoachAccount): string[] {
-  const p = account.profile;
-  const gaps: string[] = [];
-  if (p.isWfg == null) gaps.push('on WFG or not');
-  if (!p.country) gaps.push('country');
-  if (!p.contractLevel) gaps.push('contract level');
-  if (!p.statesLicensed?.length) gaps.push('licensed states');
-  return gaps;
-}
-
 /**
  * The name the agent just gave, in code, whatever the model did.
  *
@@ -2233,3 +2077,5 @@ async function keepPractice(
   if (patch.statesLicensed?.length) practice.statesLicensed = patch.statesLicensed;
   if (Object.keys(practice).length) draft.merge({ practice });
 }
+
+export { careReply, freshOpening, lessName, polishReply, withoutHotline, withoutMachinery, withoutMonabright, withoutSearching, withoutStockLines } from './reply.js';

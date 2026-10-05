@@ -31,7 +31,6 @@ export function Dashboard({
   board,
   members,
   owner,
-  business,
   onGo,
 }: {
   sessionId: string;
@@ -43,7 +42,6 @@ export function Dashboard({
   /** The roster, when the build has one; its risks belong in the focus list. */
   members: TeamMember[] | null;
   owner?: string;
-  business?: string;
   onGo(tab: Go): void;
 }) {
   const [recording, setRecording] = useState(false);

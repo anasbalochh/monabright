@@ -9,7 +9,7 @@
   },
   "scripts": {
     "build": "tsc --build",
-    "typecheck": "tsc --build --force",
+    "typecheck": "tsc --build --force && tsc -p packages/web/tsconfig.json --noEmit",
     "web": "npm run dev -w @monabright/web",
     "test": "vitest run",
     "test:isolation": "supabase test db",

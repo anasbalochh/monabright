@@ -85,6 +85,20 @@ export function App() {
      */
     const saved = readResume();
     if (!saved) return;
+    /**
+     * Opening Sage is a new conversation, not the last one on screen.
+     *
+     * The owner: "when I open Sage, she does not start talking". A reload
+     * brought back the last conversation, silent, voice off, waiting on them.
+     * She remembers it anyway — memory carries it into the next one — so the
+     * landing page, where one tap starts her talking, is the way in. A
+     * summary, a plan or the CRM is still brought back: those are work in
+     * progress, not a conversation.
+     */
+    if (saved.screen === 'talk') {
+      writeResume(null);
+      return;
+    }
     api
       .get(saved.id)
       .then((s) => {
@@ -445,8 +459,7 @@ export function App() {
         <Leads
           board={session.board}
           busy={busy}
-          owner={whoOwns(session)?.owner}
-          business={whoOwns(session)?.business}
+          owner={ownerName(session)}
           formUrl={session.formUrl}
           // Live only: the schedule is read from the database, and demo mode
           // has none. Undefined here hides the tab rather than showing one
@@ -454,10 +467,12 @@ export function App() {
           sessionId={session.mode === 'live' ? session.id : undefined}
           onAdd={addLead}
           onMove={moveLead}
-          // Sage, not the build receipt. The coach is the reason they come
-          // back — the brief: "they can come back with anything" — and from
-          // the CRM the only way to her was through an old plan screen.
-          onBack={restart}
+          // Straight into a conversation with Sage, talking — not a landing
+          // page to click through first.
+          onBack={() => {
+            restart();
+            start(true);
+          }}
         />
         </div>
       )}
@@ -466,16 +481,10 @@ export function App() {
 }
 
 /**
- * Whose CRM it is, in the words the owner confirmed on the summary: the
- * approved diagnosis first, the draft when nothing is approved yet. The
- * business is shown as people say it, without the "LLC".
+ * The name on the build, until the profile's own name arrives — the CRM
+ * greets them by the name they asked Sage to use.
  */
-function whoOwns(session: SessionView): { owner?: string; business?: string } | undefined {
+function ownerName(session: SessionView): string | undefined {
   const b = (session.approved?.business ?? session.draft?.business ?? {}) as Record<string, unknown>;
-  const owner = typeof b.contactName === 'string' && b.contactName.trim() ? b.contactName.trim() : undefined;
-  const legal = typeof b.legalName === 'string' && b.legalName.trim() ? b.legalName.trim() : undefined;
-  const business = legal
-    ?.replace(/[,\s]+(llc|l\.l\.c\.|inc\.?|incorporated|corp\.?|corporation|co\.?|ltd\.?|pllc|lp|llp)$/i, '')
-    .trim();
-  return { owner, business: business || legal };
+  return typeof b.contactName === 'string' && b.contactName.trim() ? b.contactName.trim() : undefined;
 }

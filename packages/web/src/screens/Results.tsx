@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api, type SessionView } from '../api.js';
+import { SelectField, TextField, type Confidence } from '../components/Field.js';
 
 interface Requested {
   pipelines: { name: string; stages: string[] }[];
@@ -10,19 +11,9 @@ interface Requested {
   trackTeam: boolean;
   customFields: { key: string; label: string; kind: string; options?: string[] }[];
 }
-import { SelectField, TextField, type Confidence } from '../components/Field.js';
 
-/**
- * The Diagnosis screen — the one Sage's "View My Results" button never had.
- *
- * Two things happen here and both matter. The owner reads back what the Coach
- * understood in plain English, and the owner corrects it. What they submit is
- * parsed by the real Diagnosis schema on the server, so a correction that
- * breaks the contract is an error on this screen rather than a CRM built on a
- * guess.
- */
-
-interface Form {
+/** What the Builder needs before it can build — and only then. */
+interface Details {
   legalName: string;
   entityType: string;
   ein: string;
@@ -34,18 +25,23 @@ interface Form {
   contactName: string;
   email: string;
   phone: string;
-  contractLevel: string;
-  statesLicensed: string;
-  teamSize: string;
-  ceStatus: string;
-  sources: string;
-  monthlyVolume: string;
-  afterNoAnswer: string;
-  headline: string;
-  rationale: string;
-  expectedOutcome: string;
 }
 
+/**
+ * The summary, then — only if they want it built — the Builder's details.
+ *
+ * Two steps, because they are two different moments. The summary is Sage
+ * telling them what she understood and what she would build; it asks them
+ * nothing. The owner: asking for a legal name and an address next to the
+ * summary felt like a form before anyone had decided to build anything, and
+ * the practice and lead-source fields asked again for what Sage and the
+ * sign-up profile already had. Those are gone; the Builder's details appear
+ * when they say "build this".
+ *
+ * What is submitted is parsed by the real Diagnosis schema on the server, so a
+ * detail that would break the carrier registration is an error here, not a
+ * CRM built on a guess.
+ */
 export function Results({
   session,
   busy,
@@ -61,8 +57,10 @@ export function Results({
 }) {
   const d = session.draft;
   const confidence = (d.confidence ?? {}) as Record<string, Confidence>;
+  const rec = d.recommendation ?? {};
+  const [step, setStep] = useState<'summary' | 'details'>(problems.length ? 'details' : 'summary');
 
-  const [form, setForm] = useState<Form>(() => ({
+  const [details, setDetails] = useState<Details>(() => ({
     legalName: str(d.business?.legalName),
     entityType: str(d.business?.entityType),
     ein: str(d.business?.ein),
@@ -74,42 +72,19 @@ export function Results({
     contactName: str(d.business?.contactName),
     email: str(d.business?.email),
     phone: str(d.business?.phone),
-    contractLevel: str(d.practice?.contractLevel),
-    statesLicensed: list(d.practice?.statesLicensed),
-    teamSize: d.practice?.teamSize === undefined ? '' : String(d.practice.teamSize),
-    ceStatus: str(d.practice?.ceStatus) || 'unknown',
-    sources: list(d.leadFlow?.sources),
-    monthlyVolume: d.leadFlow?.monthlyVolume === undefined ? '' : String(d.leadFlow.monthlyVolume),
-    afterNoAnswer: str(d.leadFlow?.whatHappensAfterNoAnswer),
-    headline: str(d.recommendation?.headline),
-    rationale: str(d.recommendation?.rationale),
-    expectedOutcome: str(d.recommendation?.expectedOutcome),
   }));
+  const set = (k: keyof Details) => (v: string) => setDetails((f) => ({ ...f, [k]: v }));
 
-  // The sign-up profile fills what the conversation never had to ask: Sage
-  // does not ask for contract level or licensed states that are already on it.
+  // Their practice comes from what they told Sage and their profile — never
+  // asked for again on this screen.
+  const [profile, setProfile] = useState<{ contractLevel?: string | null; statesLicensed?: string[] }>({});
   useEffect(() => {
-    api
-      .profile()
-      .then(({ profile }) =>
-        setForm((f) => ({
-          ...f,
-          contractLevel: f.contractLevel || (profile.contractLevel ?? ''),
-          statesLicensed: f.statesLicensed || profile.statesLicensed.join(', '),
-        })),
-      )
-      .catch(() => {});
+    api.profile().then(({ profile: p }) => setProfile(p)).catch(() => {});
   }, []);
 
-  const set = (k: keyof Form) => (v: string) => setForm((f) => ({ ...f, [k]: v }));
-
   /**
-   * What will be built, which the owner can cut down before approving.
-   *
-   * It used to go to the build unseen. An owner who said "no text messages"
-   * after the summary was written had no way to act on it: Sage said "done",
-   * and the text sequence was built anyway. Removing is the whole of the
-   * editing here — adding something new is a conversation with Sage.
+   * What will be built, which they can cut down before approving. Adding
+   * something new is a conversation with Sage.
    */
   const [requested, setRequested] = useState<Requested>(() => ({
     pipelines: d.requested?.pipelines ?? [],
@@ -131,89 +106,153 @@ export function Results({
       0 && !requested.trackTeam;
 
   const flagged = useMemo(
-    () => session.needsConfirmation.filter((p) => !p.startsWith('requested.')),
+    () => session.needsConfirmation.filter((p) => p.startsWith('business.')),
     [session.needsConfirmation],
   );
 
   function submit() {
+    const states = list(d.practice?.statesLicensed) ? (d.practice?.statesLicensed as string[]) : (profile.statesLicensed ?? []);
     onApprove({
       version: '1',
       business: {
-        legalName: form.legalName.trim(),
-        entityType: form.entityType || 'sole_proprietor',
-        ...(form.ein.trim() ? { ein: form.ein.trim() } : {}),
-        addressLine1: form.addressLine1.trim(),
-        city: form.city.trim(),
-        state: form.state.trim().toUpperCase(),
-        postalCode: form.postalCode.trim(),
-        ...(form.website.trim() ? { website: normaliseUrl(form.website) } : {}),
-        contactName: form.contactName.trim(),
-        email: form.email.trim(),
-        phone: form.phone.trim(),
+        legalName: details.legalName.trim(),
+        entityType: details.entityType || 'sole_proprietor',
+        ...(details.ein.trim() ? { ein: details.ein.trim() } : {}),
+        addressLine1: details.addressLine1.trim(),
+        city: details.city.trim(),
+        state: details.state.trim().toUpperCase(),
+        postalCode: details.postalCode.trim(),
+        ...(details.website.trim() ? { website: normaliseUrl(details.website) } : {}),
+        contactName: details.contactName.trim(),
+        email: details.email.trim(),
+        phone: details.phone.trim(),
       },
       practice: {
-        teamSize: Number(form.teamSize || 0),
-        ...(form.contractLevel.trim() ? { contractLevel: form.contractLevel.trim() } : {}),
-        statesLicensed: split(form.statesLicensed).map((s) => s.toUpperCase()).filter((s) => s.length === 2),
-        ceStatus: form.ceStatus || 'unknown',
+        teamSize: Number(d.practice?.teamSize ?? 0),
+        ...(str(d.practice?.contractLevel) || profile.contractLevel
+          ? { contractLevel: str(d.practice?.contractLevel) || profile.contractLevel }
+          : {}),
+        statesLicensed: states.map((s) => s.toUpperCase()).filter((s) => s.length === 2),
+        ceStatus: str(d.practice?.ceStatus) || 'unknown',
         carriersAppointed: d.practice?.carriersAppointed ?? [],
       },
-      leadFlow: {
-        sources: split(form.sources),
-        ...(form.monthlyVolume ? { monthlyVolume: Number(form.monthlyVolume) } : {}),
-        ...(form.afterNoAnswer.trim() ? { whatHappensAfterNoAnswer: form.afterNoAnswer.trim() } : {}),
-        ...(d.leadFlow?.firstTouchChannel ? { firstTouchChannel: d.leadFlow.firstTouchChannel } : {}),
-      },
-      // Passed through unedited. Both were missing from what this screen sent,
-      // so every approved diagnosis lost the owner's targets and channels —
-      // and every dashboard came out with nothing to measure against.
+      leadFlow: d.leadFlow ?? { sources: [] },
       operations: d.operations ?? {},
       goals: d.goals ?? {},
       painPoints: d.painPoints ?? [],
       recommendation: {
-        headline: form.headline.trim(),
-        rationale: form.rationale.trim(),
-        expectedOutcome: form.expectedOutcome.trim(),
+        headline: str(rec.headline),
+        rationale: str(rec.rationale),
+        expectedOutcome: str(rec.expectedOutcome),
       },
       requested,
-      // The owner's corrections are, by definition, told to us. Everything
-      // they touched becomes high confidence; anything they left alone keeps
-      // the Coach's own honest label.
       confidence: d.confidence ?? {},
     });
   }
 
-  const soleProp = form.entityType === 'sole_proprietor';
+  if (step === 'details') {
+    const soleProp = details.entityType === 'sole_proprietor';
+    return (
+      <div className="page">
+        <div className="wrap">
+          <div>
+            <h2 style={{ fontSize: 24 }}>Before the Builder starts</h2>
+            <p className="sub" style={{ marginTop: 6 }}>
+              Texts go out under your business, so carriers need these exactly as they are on your
+              tax records. Anything you have given before is already filled in.
+            </p>
+          </div>
+
+          {flagged.length > 0 && (
+            <div className="callout">
+              <strong>Please check the highlighted fields</strong>
+              They were filled in from what you said, not typed by you.
+            </div>
+          )}
+
+          <div className="card">
+            <TextField label="Legal business name" value={details.legalName} confidence={confidence['business.legalName']} onChange={set('legalName')} />
+            <div className="grid2">
+              <SelectField
+                label="Entity type"
+                value={details.entityType}
+                confidence={confidence['business.entityType']}
+                onChange={set('entityType')}
+                options={[
+                  { value: 'sole_proprietor', label: 'Sole proprietor' },
+                  { value: 'llc', label: 'LLC' },
+                  { value: 'corporation', label: 'Corporation' },
+                  { value: 'partnership', label: 'Partnership' },
+                ]}
+              />
+              <TextField label="EIN (optional)" value={details.ein} confidence={confidence['business.ein']} onChange={set('ein')} placeholder="12-3456789" />
+            </div>
+            {soleProp && (
+              <div className="callout" style={{ marginBottom: 14 }}>
+                <strong>Sole proprietor sending limit</strong>
+                Roughly 3,000 message segments a day. Your follow-up is sized to fit it; an EIN
+                moves you to a higher tier.
+              </div>
+            )}
+            <TextField label="Street address" value={details.addressLine1} confidence={confidence['business.addressLine1']} onChange={set('addressLine1')} />
+            <div className="grid2">
+              <TextField label="City" value={details.city} confidence={confidence['business.city']} onChange={set('city')} />
+              <TextField label="State" value={details.state} confidence={confidence['business.state']} onChange={set('state')} placeholder="TX" />
+            </div>
+            <div className="grid2">
+              <TextField label="ZIP" value={details.postalCode} confidence={confidence['business.postalCode']} onChange={set('postalCode')} />
+              <TextField
+                label="Website"
+                value={details.website}
+                confidence={confidence['business.website']}
+                onChange={set('website')}
+                placeholder="yoursite.com"
+                note={details.website ? undefined : 'Leave blank and a one page site gets built for you.'}
+              />
+            </div>
+            <div className="grid2">
+              <TextField label="Your name" value={details.contactName} confidence={confidence['business.contactName']} onChange={set('contactName')} />
+              <TextField label="Email" value={details.email} confidence={confidence['business.email']} onChange={set('email')} />
+            </div>
+            <TextField label="Mobile" value={details.phone} confidence={confidence['business.phone']} onChange={set('phone')} />
+          </div>
+
+          {problems.length > 0 && (
+            <div className="callout bad">
+              <strong>A few details still need fixing</strong>
+              <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+                {problems.map((p) => (
+                  <li key={p}>{p}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          <div className="actions">
+            <button className="btn plain" onClick={() => setStep('summary')}>Back to the summary</button>
+            <span className="spacer" />
+            <button className="btn" onClick={submit} disabled={busy}>
+              {busy ? 'Checking…' : 'Show me the build'}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="page">
       <div className="wrap">
         <div>
-          <h2 style={{ fontSize: 24 }}>Here is what Sage understood</h2>
+          <h2 style={{ fontSize: 24 }}>Your summary</h2>
           <p className="sub" style={{ marginTop: 6 }}>
-            Read it, correct anything wrong, and approve. Nothing gets built until you do.
+            What Sage heard, and what she would build for it. Nothing gets built until you say so.
           </p>
         </div>
 
-        {flagged.length > 0 && (
-          <div className="callout">
-            <strong>{flagged.length} thing{flagged.length === 1 ? '' : 's'} Sage was not sure about</strong>
-            She marked these as inferred rather than heard, so they are highlighted below. A
-            wrong legal name gets a carrier registration rejected, which is why she asks
-            instead of assuming.
-          </div>
-        )}
-
-        {/*
-          The sentence the whole product is making, before any of the detail:
-          you said this is what is wrong, so this is what gets built for it.
-          Both halves come from the same Diagnosis, so it cannot flatter the
-          build — a problem with nothing against it shows as a gap.
-        */}
         {session.remedies.length > 0 && (
           <div className="card">
             <h2>What you told me is going wrong, and what I will build for it</h2>
-            <p className="sub">In the order you said it hurts.</p>
             <div className="remedies">
               {session.remedies.map((r) => (
                 <div className={`remedy ${r.addressed ? '' : 'gap'}`} key={r.area}>
@@ -236,9 +275,7 @@ export function Results({
                         </ul>
                       </>
                     ) : (
-                      <span className="answer gap">
-                        Nothing in this build answers it. Go back and tell Sage more about it.
-                      </span>
+                      <span className="answer gap">Nothing in this build answers it yet. Tell Sage more about it.</span>
                     )}
                   </div>
                 </div>
@@ -247,22 +284,17 @@ export function Results({
           </div>
         )}
 
-        <div className="card">
-          <h2>The recommendation</h2>
-          <p className="sub">One thing, not three.</p>
-          <div style={{ marginTop: 16 }}>
-            <TextField label="Headline" value={form.headline} confidence={confidence['recommendation.headline']} onChange={set('headline')} multiline />
-            <TextField label="Why" value={form.rationale} onChange={set('rationale')} multiline />
-            <TextField label="What changes" value={form.expectedOutcome} onChange={set('expectedOutcome')} multiline />
+        {str(rec.headline) && (
+          <div className="card">
+            <h2>{str(rec.headline)}</h2>
+            {str(rec.rationale) && <p style={{ marginTop: 10 }}>{str(rec.rationale)}</p>}
+            {str(rec.expectedOutcome) && <p className="sub" style={{ marginTop: 10 }}>{str(rec.expectedOutcome)}</p>}
           </div>
-        </div>
+        )}
 
         <div className="card">
           <h2>What will be built</h2>
-          <p className="sub">
-            Exactly this, and nothing else. Remove anything you do not want — to add something,
-            go back and tell Sage.
-          </p>
+          <p className="sub">Remove anything you do not want. To change or add something, tell Sage.</p>
           <ul className="buildlist">
             {requested.pipelines.map((p, i) => (
               <li key={`p${i}`}>
@@ -310,127 +342,13 @@ export function Results({
             )}
           </ul>
           {nothingLeft && <p className="err">Nothing is left to build. Keep at least one thing, or go back to Sage.</p>}
-          {requested.sequences.length > 0 && !requested.sequences.some((q) => q.channel === 'sms') && (
-            <p className="note" style={{ marginTop: 10 }}>No text messages will be sent, so no carrier registration is needed.</p>
-          )}
         </div>
-
-        <div className="card">
-          <h2>The Builder needs a few details</h2>
-          <p className="sub">
-            Sage never asks for these — the Builder does, now that something is being built. They go to the carriers word for word, so they must match your tax records exactly.
-          </p>
-          <div style={{ marginTop: 16 }}>
-            <TextField label="Legal business name" value={form.legalName} confidence={confidence['business.legalName']} onChange={set('legalName')} />
-            <div className="grid2">
-              <SelectField
-                label="Entity type"
-                value={form.entityType}
-                confidence={confidence['business.entityType']}
-                onChange={set('entityType')}
-                options={[
-                  { value: 'sole_proprietor', label: 'Sole proprietor' },
-                  { value: 'llc', label: 'LLC' },
-                  { value: 'corporation', label: 'Corporation' },
-                  { value: 'partnership', label: 'Partnership' },
-                ]}
-              />
-              <TextField label="EIN (optional)" value={form.ein} confidence={confidence['business.ein']} onChange={set('ein')} placeholder="12-3456789" />
-            </div>
-            {soleProp && (
-              <div className="callout" style={{ marginBottom: 14 }}>
-                <strong>Sole proprietor sending limit</strong>
-                Roughly 3,000 message segments a day, one per second, 1,000 a day to T-Mobile.
-                Your follow-up is sized to fit that, and a plan that would exceed it is refused
-                rather than built. An EIN moves you to a higher tier.
-              </div>
-            )}
-            <TextField label="Street address" value={form.addressLine1} confidence={confidence['business.addressLine1']} onChange={set('addressLine1')} />
-            <div className="grid2">
-              <TextField label="City" value={form.city} confidence={confidence['business.city']} onChange={set('city')} />
-              <TextField label="State" value={form.state} confidence={confidence['business.state']} onChange={set('state')} placeholder="TX" />
-            </div>
-            <div className="grid2">
-              <TextField label="ZIP" value={form.postalCode} confidence={confidence['business.postalCode']} onChange={set('postalCode')} />
-              <TextField
-                label="Website"
-                value={form.website}
-                confidence={confidence['business.website']}
-                onChange={set('website')}
-                placeholder="yoursite.com"
-                note={form.website ? undefined : 'Leave blank and a one page site gets built for you. Carriers require a live site on your own domain before they will register you.'}
-              />
-            </div>
-            <div className="grid2">
-              <TextField label="Your name" value={form.contactName} confidence={confidence['business.contactName']} onChange={set('contactName')} />
-              <TextField label="Email" value={form.email} confidence={confidence['business.email']} onChange={set('email')} />
-            </div>
-            <TextField label="Mobile" value={form.phone} confidence={confidence['business.phone']} onChange={set('phone')} />
-          </div>
-        </div>
-
-        <div className="card">
-          <h2>Your practice</h2>
-          <div style={{ marginTop: 16 }}>
-            <div className="grid2">
-              <TextField label="Contract level" value={form.contractLevel} confidence={confidence['practice.contractLevel']} onChange={set('contractLevel')} />
-              <TextField label="Agents on your team" value={form.teamSize} confidence={confidence['practice.teamSize']} onChange={set('teamSize')} />
-            </div>
-            <div className="grid2">
-              <TextField label="Licensed in" value={form.statesLicensed} confidence={confidence['practice.statesLicensed']} onChange={set('statesLicensed')} placeholder="TX, OK, LA" />
-              <SelectField
-                label="Continuing education"
-                value={form.ceStatus}
-                confidence={confidence['practice.ceStatus']}
-                onChange={set('ceStatus')}
-                options={[
-                  { value: 'current', label: 'Current' },
-                  { value: 'due_soon', label: 'Due soon' },
-                  { value: 'overdue', label: 'Overdue' },
-                  { value: 'unknown', label: 'Not sure' },
-                ]}
-              />
-            </div>
-          </div>
-        </div>
-
-        <div className="card">
-          <h2>Where your business comes from</h2>
-          <div style={{ marginTop: 16 }}>
-            <div className="grid2">
-              <TextField label="Lead sources" value={form.sources} confidence={confidence['leadFlow.sources']} onChange={set('sources')} />
-              <TextField label="Leads a month" value={form.monthlyVolume} confidence={confidence['leadFlow.monthlyVolume']} onChange={set('monthlyVolume')} />
-            </div>
-            <TextField label="What happens when they do not pick up" value={form.afterNoAnswer} onChange={set('afterNoAnswer')} multiline />
-          </div>
-          {(d.painPoints ?? []).length > 0 && (
-            <div className="callout" style={{ marginTop: 4 }}>
-              <strong>What Sage thinks is costing you most</strong>
-              {/* In the owner's words, not the vocabulary's: "lead_followup" was shown as it is stored. */}
-              {(d.painPoints as any[])
-                .map((p) => session.remedies.find((r) => r.area === p.area)?.problem ?? String(p.area).replace(/_/g, ' '))
-                .join(' · ')}
-              .
-            </div>
-          )}
-        </div>
-
-        {problems.length > 0 && (
-          <div className="callout bad">
-            <strong>That does not validate yet</strong>
-            <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
-              {problems.map((p) => (
-                <li key={p} className="mono">{p}</li>
-              ))}
-            </ul>
-          </div>
-        )}
 
         <div className="actions">
-          <button className="btn plain" onClick={onBack}>Back to the conversation</button>
+          <button className="btn plain" onClick={onBack}>Back to Sage</button>
           <span className="spacer" />
-          <button className="btn" onClick={submit} disabled={busy || nothingLeft}>
-            {busy ? 'Checking…' : 'This is right — show me the build'}
+          <button className="btn" onClick={() => setStep('details')} disabled={busy || nothingLeft}>
+            Build this for me
           </button>
         </div>
       </div>
@@ -440,5 +358,4 @@ export function Results({
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 const list = (v: unknown): string => (Array.isArray(v) ? v.join(', ') : '');
-const split = (v: string): string[] => v.split(',').map((s) => s.trim()).filter(Boolean);
 const normaliseUrl = (v: string): string => (/^https?:\/\//i.test(v) ? v.trim() : `https://${v.trim()}`);
