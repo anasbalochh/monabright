@@ -85,6 +85,29 @@ export const SEQUENCE_TEMPLATES: SequenceTemplate[] = [
     ],
   },
   {
+    /**
+     * After a meeting they came to — a BPM, a presentation, a workshop.
+     * Seen in a Chrome run: BPM guests got the new-lead wording, "You asked
+     * about coverage", which a guest at a business presentation did not.
+     */
+    id: 'event_guest',
+    pattern: 'WFB-ARC-002',
+    useWhen: 'A guest who came to a BPM, business presentation, workshop or event, followed up in the days after.',
+    sms: [
+      c(0, "Hi {first_name}, it's {{owner}} with {{business}}. Great to have you at the meeting. What stood out to you most? Reply STOP to opt out."),
+      c(48, 'Hi {first_name}, {{owner}} here. Happy to answer any questions from the presentation. Would a quick call this week work?'),
+      c(72, "{first_name}, I'd love to hear what you thought. Is a short call easier in the morning or the evening?"),
+      o(24, '{first_name} came to your meeting and has not replied to 3 texts. A personal call from you is the best next step.'),
+      c(72, "Hi {first_name}, I'll leave this open for now. Whenever you want to pick it up, just reply here. - {{owner}}"),
+    ],
+    email: [
+      c(0, "Hi {first_name},\n\nThank you for coming to the meeting. I'm {{owner}} with {{business}}.\n\nI'd love to hear what stood out to you, and to answer anything the presentation left open. Just reply here.\n\n{{owner}}\n{{business}}", 'Thanks for coming'),
+      c(48, "Hi {first_name},\n\nIf any questions came up after the meeting, I'm happy to go through them on a short call. Reply with a time that suits you.\n\n{{owner}}", 'Any questions?'),
+      o(72, '{first_name} came to your meeting and has not answered 2 emails. Worth a call if you have their number.'),
+      c(96, "Hi {first_name},\n\nI'll leave this with you for now. Whenever you want to pick it up, reply to this email.\n\n{{owner}}\n{{business}}", "I'll leave this with you"),
+    ],
+  },
+  {
     id: 'no_show',
     pattern: 'WFB-ARC-005',
     useWhen: 'A lead who did not turn up to a booked appointment. Starts when they are moved to a No Show stage.',
@@ -221,6 +244,7 @@ const BY_NAME: [RegExp, string][] = [
   [/recruit|onboard|licens/i, 'recruit_onboarding'],
   [/birthday/i, 'birthday'],
   [/annual|anniversary|review/i, 'annual_review'],
+  [/\bbpm\b|presentation|seminar|workshop|event|guest|meeting attendee/i, 'event_guest'],
   [/new client|post[\s-]?issue|issued|welcome|check[\s-]?in|policy delivered|retention|lapse/i, 'new_client'],
   [/new lead|lead follow|speed to lead|cold lead|bought lead|internet lead|facebook|web lead|follow[\s-]?up/i, 'new_lead'],
 ];

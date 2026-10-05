@@ -144,6 +144,10 @@ describe('a follow-up is built from the template its name points to', () => {
     expect(templateFor('New Lead Follow-Up (Email)', 'email')).toBe('new_lead');
     expect(templateFor('No-Show Recovery', 'sms')).toBe('no_show');
     expect(templateFor('Post-Issue Check-In', 'sms')).toBe('new_client');
+    // A BPM guest did not ask about coverage (seen in a Chrome run).
+    expect(templateFor('BPM Guest Follow-up', 'sms')).toBe('event_guest');
+    expect(templateFor('Post-BPM Check-In', 'sms')).toBe('event_guest');
+    expect(templateFor('Recruit Onboarding Workshop', 'sms')).toBe('recruit_onboarding');
     expect(templateFor('Referral Follow-Up', 'sms')).toBe('warm_referral');
     expect(templateFor('Holiday card', 'sms')).toBeNull();
   });
