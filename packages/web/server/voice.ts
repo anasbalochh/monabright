@@ -168,7 +168,7 @@ export async function coachReply(session: Session, spoken: string): Promise<stri
       return turn.reply;
     }
     const { reply: text, runId } = await liveTurn(session, session.draft);
-    session.runIds.push(runId);
+    if (runId) session.runIds.push(runId);
     return text;
   })();
 

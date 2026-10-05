@@ -57,11 +57,13 @@ describe('what Sage is told about the agent', () => {
 });
 
 describe('the names are saved once', () => {
-  it('save_preferred_name and save_workflow_display_name write to the account', async () => {
+  it('save_workflow_display_name writes to the account; there is no tool for the preferred name', async () => {
     const acc = account();
-    const tools = coachTools(new DiagnosisDraft(), undefined, [], acc);
-    await tools.find((t) => t.name === 'save_preferred_name')!.run({ name: '  Marcus ' });
-    await tools.find((t) => t.name === 'save_workflow_display_name')!.run({ name: 'Marcus Reed' });
+    expect(coachTools(new DiagnosisDraft(), undefined, ['Call me Marcus'], acc, 'What should I call you?').map((t) => t.name)).not.toContain('save_preferred_name');
+    await acc.save({ preferredName: 'Marcus' });
+    acc.profile.preferredName = 'Marcus';
+    const asWorkflow = coachTools(new DiagnosisDraft(), undefined, ['Marcus Reed'], acc, 'Your first name or your full formal name?');
+    await asWorkflow.find((t) => t.name === 'save_workflow_display_name')!.run({ name: 'Marcus Reed' });
     expect(acc.saved).toEqual([{ preferredName: 'Marcus' }, { workflowDisplayName: 'Marcus Reed' }]);
     expect(acc.profile.preferredName).toBe('Marcus');
   });
@@ -125,7 +127,12 @@ describe('a name, once known, is not saved every turn', () => {
     const names = (said: string[]) => coachTools(new DiagnosisDraft(), undefined, said, known).map((t) => t.name);
     expect(names(['My recruits go quiet after two weeks.'])).not.toContain('save_preferred_name');
     expect(names(['My recruits go quiet after two weeks.'])).not.toContain('save_workflow_display_name');
-    expect(names(['Actually, call me Anas B.'])).toContain('save_preferred_name');
+    expect(names(['Actually, call me Anas B.'])).not.toContain('save_preferred_name');
+  });
+
+  it('a name change is kept by code', async () => {
+    const { nameFrom } = await import('../packages/agents/src/coach.js');
+    expect(nameFrom('Actually, call me Anas B.', 'How is the week going?')).toBe('Anas');
   });
 });
 
@@ -147,10 +154,72 @@ describe('a blank in the sign-up profile is filled from the conversation, once',
 });
 
 describe('a name given in answer is a name', () => {
-  it('a bare answer to "what should I call you?" offers the save tool even when a name is on file', () => {
+  it('a bare answer to "what should I call you?" is kept even when a name is on file', async () => {
+    const { nameFrom } = await import('../packages/agents/src/coach.js');
     const known = account({ preferredName: 'Anas', workflowDisplayName: 'Anas' });
-    const names = coachTools(new DiagnosisDraft(), undefined, ['Hasan bhagola'], known).map((t) => t.name);
-    expect(names).toContain('save_preferred_name');
+    expect(nameFrom('Hasan bhagola', 'Before we get into anything, what should I call you?')).toBe('Hasan Bhagola');
     expect(accountNote(known)).toMatch(/different name, that one wins/);
+  });
+
+  it('a name given on the very turn it is asked for is used in that same reply', async () => {
+    const { runCoachTurn } = await import('../packages/agents/src/coach.js');
+    const acc = account();
+    // No model: the turn fails after the name is kept, which is what is checked.
+    await runCoachTurn({ db: undefined as never, orgId: 'x', account: acc }, new DiagnosisDraft(), [
+      { role: 'assistant', content: 'Before we get into anything, what should I call you?' },
+      { role: 'user', content: 'Hasan bhagola' },
+    ]).catch(() => {});
+    expect(acc.profile.preferredName).toBe('Hasan Bhagola');
+  });
+});
+
+describe("the client's conversation (Mona, 5 Oct)", () => {
+  const mona = () => account({ preferredName: 'Mona' });
+  const offered = (said: string, lastAsked: string) =>
+    coachTools(new DiagnosisDraft(), undefined, [said], mona(), lastAsked).map((t) => t.name);
+
+  it('"I\'m just struggling…" and "it\'s just hard…" are not names', () => {
+    expect(offered("I'm just struggling a little bit because I'm trying to get leads", 'What is going on in your business?')).not.toContain('save_preferred_name');
+    expect(offered("it's just hard to follow up sometimes", 'What is making it hard right now?')).not.toContain('save_preferred_name');
+    expect(offered('generating them myself', 'Are you generating them yourself?')).not.toContain('save_preferred_name');
+  });
+
+  it('a correction is still a name, kept by code', async () => {
+    const { nameFrom } = await import('../packages/agents/src/coach.js');
+    expect(nameFrom('my name is Mona m o n a', 'Nice to meet you, Moana.')).toBe('Mona');
+    expect(offered('my name is Mona m o n a', 'Nice to meet you, Moana.')).not.toContain('save_preferred_name');
+  });
+
+  it('the name is kept in code, corrections included', async () => {
+    const { nameFrom } = await import('../packages/agents/src/coach.js');
+    const asked = "Before we get into anything, what should I call you?";
+    expect(nameFrom('hey my name is Moana', asked)).toBe('Moana');
+    expect(nameFrom('my name is Mona m o n a', 'Great to meet you, Moana.')).toBe('Mona');
+    expect(nameFrom('Hasan bhagola', asked)).toBe('Hasan Bhagola');
+    expect(nameFrom("I'm just struggling to get leads", 'What is going on?')).toBeNull();
+    expect(nameFrom('generating them myself', 'Are you with WFG?')).toBeNull();
+  });
+
+});
+
+describe('how Sage opens', () => {
+  it('first hello, in the client\'s words, with no model call', async () => {
+    const { runCoachTurn, FIRST_HELLO } = await import('../packages/agents/src/coach.js');
+    const out = await runCoachTurn({ db: undefined as never, orgId: 'x', account: account() }, new DiagnosisDraft(), []);
+    expect(out.text).toBe(FIRST_HELLO);
+    expect(FIRST_HELLO).toMatch(/your business coach, here to guide you through your challenges/);
+    expect(FIRST_HELLO).not.toMatch(/Monabright/);
+  });
+
+  it('"Got it" never opens two replies in a row', async () => {
+    const { freshOpening } = await import('../packages/agents/src/coach.js');
+    const history = [{ role: 'assistant', content: 'Got it — Mona it is. What is on your mind?' }];
+    expect(freshOpening('Got it — Mona it is. So leads have been tough lately — are you generating them yourself?', history)).toBe(
+      'So leads have been tough lately — are you generating them yourself?',
+    );
+    // "Got it" never opens a reply with something after it.
+    expect(freshOpening('Got it, that makes the follow-up the real problem.', [])).toBe('That makes the follow-up the real problem.');
+    // Other acknowledgements only go when the last reply opened the same way.
+    expect(freshOpening('Great, that makes the follow-up the real problem.', [])).toBe('Great, that makes the follow-up the real problem.');
   });
 });

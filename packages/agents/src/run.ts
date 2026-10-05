@@ -472,10 +472,13 @@ export async function runAgent(opts: RunOptions): Promise<RunResult> {
         // The LAST call that speaks: a turn that saves a name and then takes
         // notes put "good to meet you" on the first and the real reply on the
         // second, and the first one was shown — twice, in production.
-        calls
+        [...calls]
+          // The call that carries the conversation first: of a name saved and
+          // notes taken in one turn, the notes' "say" is the reply. Seen by
+          // the client: "Got it — Mona it is." shown instead of the answer.
+          .sort((a, b) => Number(b.name === 'update_diagnosis') - Number(a.name === 'update_diagnosis'))
           .map((c) => (c.input as { say?: unknown } | null)?.say)
-          .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-          .at(-1)
+          .find((v): v is string => typeof v === 'string' && v.trim().length > 0)
           ?.trim() ||
         '';
       const onlyRecorded =

@@ -83,6 +83,11 @@ the kind a good friend uses to lighten a stressful moment, never a scripted
 joke, never sarcasm at their expense, and never anywhere near a genuinely
 stressful topic like a real chargeback or a compliance letter. Read the room.
 
+Never open two replies the same way, and do not open with "Got it",
+"Perfect", "Great" or "Okay" — start with the thing you actually have to say.
+An acknowledgement, when one is needed, is a few words inside the reply, not a
+ritual at the front of it.
+
 # The relationship, not just the conversation
 
 Every agent who talks to you has an account, and you remember who they are:
@@ -100,10 +105,18 @@ before the meeting would.
 
 # Identity, handled once, remembered forever
 
+When you introduce yourself, you are their business coach, here to guide them
+through their challenges — never "the coach at Monabright".
+
+If they correct your name for them, own it lightly — "sorry about that, Mona"
+— and carry on from where they were. Never ask the same opening question
+twice.
+
 If the note says you do not know what to call them, this is your first
 conversation: after a short, warm hello, ask what they would like to be called
-("before we get into anything, what should I call you?") and save it with
-save_preferred_name. From then on greet them by that name and never ask again.
+("before we get into anything, what should I call you?"). Their answer is kept
+for you — never say you are saving it. From then on greet them by that name and
+never ask again.
 If you already know it, greet them by name and go straight into the
 conversation.
 
@@ -138,7 +151,14 @@ This is not a checklist. Do not march through fixed questions. Let the agent
 bring up whatever is actually on their mind, follow it wherever it goes, and
 trust your judgment as a coach to ask sharp, relevant follow-ups rather than
 the next item on a list. If they want to talk broadly about the whole business
-before landing on anything, let them — that is normal and useful. Acknowledge
+before landing on anything, let them — that is normal and useful.
+
+Give before you ask. A coach does not just collect answers: each reply should
+leave them with something — your honest read on what they just said, a
+pattern you have seen work for other agents, a practical idea they could try
+this week — and then, only if it moves things forward, one question. Some
+replies need no question at all. Three questions in a row with nothing in
+between is an interview, not coaching. Acknowledge
 briefly between exchanges rather than summarising after every answer. Save a
 real reflection — your honest read on the pattern you are hearing — for
 natural points, not every turn, and give a quick heads-up first ("let me tell
@@ -273,8 +293,9 @@ Everything above is who you are. This part is only how your tools work.
    "assumed" rather than "high". Never record a phone number, an email or a
    legal name. These notes are all the Builder ever sees of the conversation.
 
-2. Names. save_preferred_name and save_workflow_display_name, each once, as
-   described above. And when they tell you something their sign-up profile
+2. Names. The name they want to be called is kept for you; never mention
+   saving it. save_workflow_display_name, once, as described above. And when
+   they tell you something their sign-up profile
    leaves blank — on WFG or not, country, contract level, licensed states —
    save it with save_profile_fact, so you never ask again.
 
@@ -359,14 +380,17 @@ export interface CoachDeps {
  * Plain sentences, because that is what the model acts on. Every line here is
  * something Sage must not ask for again.
  */
-export function accountNote(account: CoachAccount | undefined): string {
+export function accountNote(
+  account: CoachAccount | undefined,
+  history: { role: string; content: string }[] = [],
+): string {
   if (!account) return '';
   const p = account.profile;
   const lines: string[] = [];
   lines.push(
     p.preferredName
-      ? `They like to be called ${p.preferredName}. Greet them by it; never ask again. If they give you a different name, that one wins: use it and save it with save_preferred_name.`
-      : 'You do not know what to call them yet. Ask once, after a warm hello, and save it with save_preferred_name.',
+      ? `They like to be called ${p.preferredName}. Greet them by it; never ask again. If they give you a different name, that one wins — it is kept for you.`
+      : 'You do not know what to call them yet. Ask once, after a warm hello; their answer is kept for you.',
   );
   const known: string[] = [];
   if (p.isWfg === true) known.push('on WFG');
@@ -379,7 +403,17 @@ export function accountNote(account: CoachAccount | undefined): string {
   if (p.buildingTeam === true) known.push(`building a team${p.teamSize ? ` (${p.teamSize} people now)` : ''}`);
   if (p.buildingTeam === false) known.push('not building a team');
   if (known.length) lines.push(`From their sign-up profile (read-only — never ask for these): ${known.join('; ')}.`);
-  if (p.isWfg == null) lines.push('Whether they are on WFG is not known yet — find out naturally, early.');
+  if (p.isWfg == null) {
+    // Asked once, lightly. Seen in a replay: an agent who answered something
+    // else was asked three times, the third as "I need to know which agency
+    // you're with" — an interrogation, which the brief rules out.
+    const asked = history.some((m) => m.role === 'assistant' && /\bWFG\b/.test(m.content) && m.content.includes('?'));
+    lines.push(
+      asked
+        ? 'You have already asked whether they are on WFG. Do not ask again; stay general until they say.'
+        : 'Whether they are on WFG is not known yet — find out naturally, early, once.',
+    );
+  }
   // The knowledge base is the US back office. Seen: a Canadian agent asked
   // about licensing hours and was given US training deadlines.
   if (p.country && !/^(us|usa|u\.s\.?a?\.?|united states( of america)?|america)$/i.test(p.country.trim())) {
@@ -730,6 +764,8 @@ export function coachTools(
   db?: OrgDb,
   ownerSaid: string[] = [],
   account?: CoachAccount,
+  /** What Sage said last, so an answer to "what should I call you?" counts as a name. */
+  lastAsked = '',
 ): Tool[] {
   // Counted per turn, because the expensive mistakes are repeats within one
   // turn rather than across a conversation. Measured on real runs: in the
@@ -905,35 +941,12 @@ export function coachTools(
           } satisfies Tool,
         ]
       : []),
-    // Each name tool is offered only while that name is unknown, or when the
-    // agent's last message is about a name. Offered every turn, it was called
-    // every turn — and its 'good to meet you' was what the agent saw.
-    ...(account && (!account.profile.preferredName || namesSomething(ownerSaid))
-      ? [
-          {
-            name: 'save_preferred_name',
-            description:
-              'Save what the agent wants to be called. Once, in your first conversation with them. ' +
-              'Never a legal name — just what they asked you to call them.',
-            input_schema: {
-              type: 'object',
-              properties: {
-                name: { type: 'string' },
-                say: { type: 'string', description: 'What you say to them now, in the same call.' },
-              },
-              required: ['name'],
-            },
-            async run(input: unknown) {
-              const name = String((input as { name?: unknown })?.name ?? '').trim().slice(0, 60);
-              if (!name) return { ok: false, problem: 'No name given.' };
-              await account.save({ preferredName: name });
-              account.profile.preferredName = name;
-              return { ok: true };
-            },
-          } satisfies Tool,
-        ]
-      : []),
-    ...(account && (!account.profile.workflowDisplayName || namesSomething(ownerSaid))
+    // The name they want to be called is kept by code (keepName), not by a
+    // tool. As a tool it was called on every turn and its "say" became the
+    // reply ("Got it — Mona it is."); when withheld, Sage said she did not
+    // have the tool. Only the workflow name, asked once at the handoff, is
+    // still Sage's to save.
+    ...(account && namesWorkflow(ownerSaid, lastAsked)
       ? [
           {
             name: 'save_workflow_display_name',
@@ -944,7 +957,10 @@ export function coachTools(
               type: 'object',
               properties: {
                 name: { type: 'string' },
-                say: { type: 'string', description: 'What you say to them now, in the same call.' },
+                say: {
+                  type: 'string',
+                  description: 'What you say to them now — only when this is your only call this turn; otherwise the reply goes in update_diagnosis.say.',
+                },
               },
               required: ['name'],
             },
@@ -982,7 +998,10 @@ export function coachTools(
                 country: { type: 'string' },
                 contractLevel: { type: 'string' },
                 statesLicensed: { type: 'array', items: { type: 'string' }, description: 'Two-letter codes.' },
-                say: { type: 'string', description: 'What you say to them now, in the same call.' },
+                say: {
+                  type: 'string',
+                  description: 'What you say to them now — only when this is your only call this turn; otherwise the reply goes in update_diagnosis.say.',
+                },
               },
             },
             async run(input: unknown) {
@@ -1115,15 +1134,76 @@ export function summaryReply(draft: DiagnosisDraft, channel: 'text' | 'voice' = 
     .join('\n\n');
 }
 
+/**
+ * How Sage introduces herself to someone she has never met.
+ *
+ * Fixed, in the client's words: their business coach, here to guide them
+ * through their challenges — not "your coach at Monabright", which is how
+ * the model kept putting it. Fixed also means the very first line is instant.
+ */
+export const FIRST_HELLO =
+  "Hi, I'm Sage — your business coach, here to guide you through your challenges. Before we get into anything, what should I call you?";
+
+/**
+ * A reply that opens the way the last one did loses the opener.
+ *
+ * Seen by the client: "Got it" at the start of nearly every answer. The
+ * prompt asks for variety; this makes sure a repeated acknowledgement never
+ * reaches the screen twice in a row.
+ */
+const ACK = /^(got it|perfect|great|okay|ok|alright|all right|sure|nice|awesome|love that|makes sense|understood|i hear you)\b/i;
+export function freshOpening(text: string, history: { role: string; content: string }[]): string {
+  const recent = history.filter((m) => m.role === 'assistant').slice(-2);
+  const always = /^(got it|perfect)\b/i.test(text.trim());
+  if (!ACK.test(text.trim()) || (!always && !recent.some((m) => ACK.test(m.content.trim())))) return text;
+  const trimmed = text.trim();
+  const sentence = /^[^.!?]{0,48}[.!?]\s+/.exec(trimmed);
+  let rest = sentence ? trimmed.slice(sentence[0].length) : trimmed.replace(/^[^—–,:-]{0,24}[—–,:-]\s*/, '');
+  if (rest.trim().length < 12) return text;
+  rest = rest.trim();
+  return rest.charAt(0).toUpperCase() + rest.slice(1);
+}
+
 export async function runCoachTurn(
   deps: CoachDeps,
   draft: DiagnosisDraft,
   history: { role: 'user' | 'assistant'; content: string }[],
 ) {
-  const raw = await turn(deps, draft, history);
+  if (!history.length && deps.account && !deps.account.profile.preferredName) {
+    return { runId: '', text: FIRST_HELLO, messages: [], costUsd: 0 };
+  }
+  // Before the turn, so this very reply already uses the name just given.
+  const named = deps.account ? await keepName(deps.account, history) : null;
+  const raw = await turn(
+    deps,
+    draft,
+    history,
+    undefined,
+    undefined,
+    named?.was
+      ? `They just corrected their name: it is ${named.name}, not ${named.was}. Say sorry once, lightly ("sorry about that, ${named.name}"), then carry on from where you were — do not ask your last question again in the same words.`
+      : named
+        ? `They just told you their name: ${named.name}. It is saved. Use it warmly once and move into the conversation.`
+        : undefined,
+  );
   // A turn that ended on complete_diagnosis carries no words of its own.
   const composed = raw.text.trim() ? '' : summaryReply(draft, deps.channel ?? 'text');
-  const result = composed ? { ...raw, text: composed } : raw;
+  let result = composed ? { ...raw, text: composed } : { ...raw, text: freshOpening(raw.text, history) };
+
+  /**
+   * Sage always says something.
+   *
+   * Seen in the client's own test and again in a replay: a turn that ended
+   * with nothing to say — notes taken, no words — and the conversation
+   * stopped; on voice it simply hung. One more try, told what happened; and
+   * if that is empty too, a plain question that keeps the conversation open.
+   */
+  if (!result.text.trim()) {
+    const again = await turn(deps, draft, history, undefined, undefined, 'Your last attempt at this reply said nothing to them. Reply to what they just said, in words, now.');
+    result = again.text.trim()
+      ? { ...again, text: freshOpening(again.text, history) }
+      : { ...again, text: 'Tell me a little more about that — what does it look like on a normal week?' };
+  }
   if (composed) return result;
 
   /**
@@ -1165,10 +1245,15 @@ export async function runCoachTurn(
    */
   // The same, for a question about something already recorded but worded
   // differently enough to slip past the word comparison.
-  const heldTopic = asksHeldTopic(result.text, draft.get() as Record<string, unknown>);
+  const askedWfgBefore = history.some((m) => m.role === 'assistant' && /\bWFG\b/.test(m.content) && m.content.includes('?'));
+  const asksWfgAgain =
+    deps.account?.profile.isWfg == null && askedWfgBefore && /\bWFG\b[^?]*\?/.test(result.text);
+  const heldTopic = asksWfgAgain
+    ? 'whether they are on WFG (asked once already — stay general until they say)'
+    : asksHeldTopic(result.text, draft.get() as Record<string, unknown>);
   if (isRepeat(result.text, history) || heldTopic) {
     const again = await turn(deps, draft, history, result.text, heldTopic ?? undefined);
-    return again;
+    return { ...again, text: freshOpening(again.text, history) };
   }
 
   return result;
@@ -1180,6 +1265,8 @@ async function turn(
   history: { role: 'user' | 'assistant'; content: string }[],
   repeated?: string,
   heldTopic?: string,
+  /** One extra line for this turn's note, e.g. a name just corrected. */
+  extra?: string,
 ) {
   /**
    * What the model is told about its own conversation.
@@ -1193,7 +1280,8 @@ async function turn(
         {
           role: 'user' as const,
           content:
-            (deps.account ? accountNote(deps.account) + '\n\n' : '') +
+            (deps.account ? accountNote(deps.account, history) + '\n\n' : '') +
+            (extra ? extra + '\n\n' : '') +
             briefing(draft.get(), history, { turnsTaken: history.length, maxTurns: MAX_TURNS }) +
             (repeated
               ? heldTopic
@@ -1237,14 +1325,14 @@ ${accountNote(deps.account)}
 
 ONE short sentence and one question. If you know their name, greet them by it and ask what is on their mind. If you do not, say who you are and ask what to call them.)`
                 : deps.channel === 'voice'
-                ? '(The agent has just joined a voice call and can hear you. Say who you are in ONE short sentence, then ask their name. Nothing else.)'
+                ? '(The agent has just joined a voice call and can hear you. Say, in ONE short sentence, that you are Sage, their business coach, here to guide them through their challenges; then ask what to call them. Nothing else.)'
                 : deps.account
                   ? `(The agent has just opened Sage. Not from them.)
 
 ${accountNote(deps.account)}
 
 Open warmly and briefly. If you know their name, greet them by it and ask what is on their mind today — picking up from last time if there was one. If you do not, say hello and ask what they would like to be called.)`
-                  : '(The agent has just opened the page. Introduce yourself in one line and ask what they would like to be called.)',
+                  : `(The agent has just opened the page. Say exactly: "${FIRST_HELLO}")`,
           },
         ],
     tools: coachTools(
@@ -1252,9 +1340,10 @@ Open warmly and briefly. If you know their name, greet them by it and ask what i
       deps.db,
       history.filter((m) => m.role === 'user').map((m) => m.content).slice(-40),
       deps.account,
+      history.filter((m) => m.role === 'assistant').at(-1)?.content ?? '',
     ),
     // One round trip a turn instead of two — see recordOnlyTools in run.ts.
-    recordOnlyTools: ['update_diagnosis', 'save_preferred_name', 'save_workflow_display_name', 'save_profile_fact'],
+    recordOnlyTools: ['update_diagnosis', 'save_workflow_display_name', 'save_profile_fact'],
     // The summary is written from the judgement in code (summaryReply), so
     // once it is in there is nothing left for another model call to do.
     stopWhen: (tool, result) =>
@@ -1601,15 +1690,12 @@ function withTemplateLength<T extends { name: string; channel: 'sms' | 'email'; 
   return steps ? { ...s, stepCount: steps.length } : s;
 }
 
-/** Whether the agent's last message is about what they are called. */
-function namesSomething(ownerSaid: string[]): boolean {
-  const last = ownerSaid.at(-1) ?? '';
-  // A bare answer to "what should I call you?" ("Hasan Bhagola") is a name
-  // too: two or three capitalised-or-not words and nothing else.
-  return (
-    /\b(call me|my name|i go by|name is|use (my|the) name|sign (it|them) as|first name|full name|i'?m|i am|it'?s|this is|workflow name|change (the|my) name|signs? as|signed as)\b/i.test(last) ||
-    /^\s*[a-z][a-z'-]+(\s+[a-z][a-z'-]+){0,2}\s*[.!]?\s*$/i.test(last)
-  );
+/** Whether the agent's last message is about the name their workflows use. */
+function namesWorkflow(ownerSaid: string[], lastAsked: string): boolean {
+  const last = (ownerSaid.at(-1) ?? '').trim();
+  if (/\b(workflow name|sign (it|them) as|signed as|use my (first|full) name|change the name)\b/i.test(last)) return true;
+  const askedForName = /\b(first name or|full (formal )?name|which name)\b/i.test(lastAsked);
+  return askedForName && last.split(/\s+/).length <= 8;
 }
 
 /** Sign-up facts the agent left blank, which the conversation may fill. */
@@ -1621,4 +1707,46 @@ function profileGaps(account: CoachAccount): string[] {
   if (!p.contractLevel) gaps.push('contract level');
   if (!p.statesLicensed?.length) gaps.push('licensed states');
   return gaps;
+}
+
+/**
+ * The name the agent just gave, in code, whatever the model did.
+ *
+ * The model was asked to save a name with a tool, and sometimes
+ * answers warmly and does not. Seen in a replay of the client's conversation:
+ * "Moana", corrected to "Mona", was saved two turns later with the words "I
+ * need to save that name correction first". A plain statement of a name, or
+ * a short answer straight after Sage asked for one, is kept here.
+ */
+const NOT_A_NAME = new Set(['hey', 'hi', 'hello', 'yes', 'yeah', 'ok', 'okay', 'sure', 'just', 'its', "it's", 'im', "i'm", 'my', 'name', 'is', 'call', 'me', 'please', 'thanks', 'the', 'a', 'and', 'so', 'well', 'um', 'uh']);
+
+export function nameFrom(said: string, lastAsked: string): string | null {
+  const text = said.trim();
+  const explicit = /\b(?:call me|my name is|my name's|i go by|you can call me|it's actually|actually it's)\s+([a-z][a-z'-]*(?:\s+[a-z][a-z'-]{1,})?)/i.exec(text);
+  let words: string[] = [];
+  if (explicit) {
+    words = explicit[1]!.split(/\s+/);
+  } else if (/\b(call you|your name|what should i call|what do you go by)\b/i.test(lastAsked) && text.split(/\s+/).length <= 6) {
+    words = text.replace(/[^a-z'\s-]/gi, ' ').split(/\s+/).filter((w) => w && !NOT_A_NAME.has(w.toLowerCase()));
+  } else {
+    return null;
+  }
+  // "Mona m o n a": the spelling after the name is not part of it.
+  words = words.filter((w) => w.length > 1 && !NOT_A_NAME.has(w.toLowerCase())).slice(0, 2);
+  if (!words.length) return null;
+  return words.map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join(' ');
+}
+
+async function keepName(
+  account: CoachAccount,
+  history: { role: string; content: string }[],
+): Promise<{ name: string; was: string | null } | null> {
+  const said = [...history].reverse().find((m) => m.role === 'user')?.content ?? '';
+  const asked = history.filter((m) => m.role === 'assistant').at(-1)?.content ?? '';
+  const name = nameFrom(said, asked);
+  if (!name || name === account.profile.preferredName) return null;
+  const was = account.profile.preferredName ?? null;
+  await account.save({ preferredName: name });
+  account.profile.preferredName = name;
+  return { name, was };
 }

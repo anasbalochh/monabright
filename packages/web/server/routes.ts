@@ -547,7 +547,7 @@ async function route(
       try {
         const { reply, runId } = await liveTurn(session, session.draft);
         session.history.push({ role: 'assistant', content: reply, at: Date.now() });
-        session.runIds.push(runId);
+        if (runId) session.runIds.push(runId);
       } catch (err) {
         /**
          * Take their message back off the transcript.
@@ -628,7 +628,7 @@ async function route(
       const before = JSON.stringify(session.draft.get().requested ?? null);
       const { reply, runId } = await liveTurn(session, session.draft);
       session.history.push({ role: 'assistant', content: reply, at: Date.now() });
-      session.runIds.push(runId);
+      if (runId) session.runIds.push(runId);
 
       /**
        * The summary changed after it was approved, so the approval is stale.

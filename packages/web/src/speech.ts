@@ -49,16 +49,57 @@ function forSpeech(text: string): string {
     .trim();
 }
 
-/** A settled, natural English voice if the machine has one. */
+/**
+ * One female English voice, the same one every time.
+ *
+ * Sage is a woman. Seen by the client: her first line came out in a man's
+ * voice — the machine default, spoken before the voice list had loaded —
+ * and the next line in a woman's. The list is female voices in order of how
+ * natural they sound; a male voice is never chosen, even as a fallback.
+ */
+const FEMALE = [
+  'Microsoft Aria Online',
+  'Microsoft Jenny Online',
+  'Microsoft Ava Online',
+  'Microsoft Emma Online',
+  'Google US English',
+  'Samantha',
+  'Ava',
+  'Allison',
+  'Susan',
+  'Microsoft Aria',
+  'Microsoft Jenny',
+  'Microsoft Zira',
+  'Google UK English Female',
+  'Karen',
+  'Moira',
+  'Tessa',
+  'Victoria',
+  'Hazel',
+];
+const MALE = /david|mark|guy|ryan|daniel|alex\b|fred|george|james|thomas|christopher|eric|roger|steffan|brian|andrew|male/i;
+
 function pickVoice(): SpeechSynthesisVoice | null {
   const all = window.speechSynthesis.getVoices().filter((v) => v.lang.startsWith('en'));
   if (!all.length) return null;
-  const preferred = ['Samantha', 'Google UK English Female', 'Microsoft Aria', 'Microsoft Jenny', 'Google US English'];
-  for (const name of preferred) {
+  for (const name of FEMALE) {
     const hit = all.find((v) => v.name.includes(name));
     if (hit) return hit;
   }
-  return all.find((v) => v.lang === 'en-US') ?? all[0]!;
+  return all.find((v) => v.lang === 'en-US' && !MALE.test(v.name)) ?? all.find((v) => !MALE.test(v.name)) ?? null;
+}
+
+/** The voice list, once the browser has it — it arrives late on first load. */
+function voicesReady(timeoutMs = 2000): Promise<void> {
+  if (!canSpeak() || window.speechSynthesis.getVoices().length) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = () => {
+      window.speechSynthesis.removeEventListener('voiceschanged', done);
+      resolve();
+    };
+    window.speechSynthesis.addEventListener('voiceschanged', done);
+    setTimeout(done, timeoutMs);
+  });
 }
 
 export interface Speech {
@@ -107,54 +148,110 @@ export function useSpeech(): Speech {
   const say = useCallback((text: string, onDone?: () => void) => {
     if (!canSpeak() || !text.trim()) { onDone?.(); return; }
     window.speechSynthesis.cancel();
-
-    const utterance = new SpeechSynthesisUtterance(forSpeech(text));
-    if (voiceRef.current) utterance.voice = voiceRef.current;
-    utterance.rate = 1.02;
-    utterance.pitch = 1;
-
-    let finished = false;
-    const done = () => {
-      if (finished) return;
-      finished = true;
-      setSpeaking(false);
-      onDone?.();
-    };
-    utterance.onend = done;
-    // A speech error must not strand the conversation with no way forward.
-    utterance.onerror = done;
-
     setSpeaking(true);
-    window.speechSynthesis.speak(utterance);
+
+    // Wait for the voice list before the first word, so the first line is in
+    // the same voice as every other.
+    void voicesReady().then(() => {
+      voiceRef.current = voiceRef.current ?? pickVoice();
+      const utterance = new SpeechSynthesisUtterance(forSpeech(text));
+      if (voiceRef.current) {
+        utterance.voice = voiceRef.current;
+        utterance.lang = voiceRef.current.lang;
+      }
+      utterance.rate = 1.02;
+      utterance.pitch = 1;
+
+      let finished = false;
+      const done = () => {
+        if (finished) return;
+        finished = true;
+        setSpeaking(false);
+        onDone?.();
+      };
+      utterance.onend = done;
+      // A speech error must not strand the conversation with no way forward.
+      utterance.onerror = done;
+
+      window.speechSynthesis.speak(utterance);
+    });
   }, []);
 
+  /**
+   * Listen for one answer, however long, and wait for it.
+   *
+   * It used to stop at the first pause and give up after one silence, so an
+   * agent who took a breath mid-answer was cut off, and one who paused to
+   * think got "Didn't catch that. Tap the mic" — the conversation stopped
+   * until they found the button. Now it keeps listening through pauses,
+   * ends the answer after a short silence once they have spoken, and starts
+   * listening again by itself if they have not said anything yet.
+   */
   const hear = useCallback((onResult: (t: string) => void, onFail?: () => void) => {
     const Ctor = recognitionCtor();
     if (!Ctor) { onFail?.(); return; }
 
-    recogRef.current?.abort();
-    const recognition = new Ctor();
-    recogRef.current = recognition;
-    recognition.lang = 'en-US';
-    recognition.continuous = false;
-    recognition.interimResults = false;
-    recognition.maxAlternatives = 1;
+    const QUIET_AFTER_SPEECH_MS = 1800;
+    const MAX_WAITS = 4; // Chrome ends a silent session after ~7 s; about half a minute in all.
+    let waits = 0;
+    let finals = '';
+    let interim = '';
+    let silence: ReturnType<typeof setTimeout> | null = null;
+    let stopped = false;
 
-    let heard = '';
-    recognition.onresult = (e: any) => {
-      heard = String(e.results?.[0]?.[0]?.transcript ?? '').trim();
-    };
-    recognition.onerror = () => { heard = ''; };
-    recognition.onend = () => {
-      setListening(false);
-      recogRef.current = null;
-      if (heard) onResult(heard);
-      else onFail?.();
+    const start = () => {
+      recogRef.current?.abort();
+      const recognition = new Ctor();
+      recogRef.current = recognition;
+      recognition.lang = 'en-US';
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.maxAlternatives = 1;
+
+      recognition.onresult = (e: any) => {
+        interim = '';
+        for (let i = e.resultIndex ?? 0; i < e.results.length; i++) {
+          const piece = String(e.results[i]?.[0]?.transcript ?? '');
+          if (e.results[i].isFinal) finals = `${finals} ${piece}`.trim();
+          else interim = `${interim} ${piece}`.trim();
+        }
+        // They are talking: the answer ends only after a quiet moment.
+        if (silence) clearTimeout(silence);
+        silence = setTimeout(() => recognition.stop(), QUIET_AFTER_SPEECH_MS);
+      };
+      recognition.onerror = (e: any) => {
+        if (e?.error === 'aborted') stopped = true;
+        if (e?.error === 'not-allowed' || e?.error === 'service-not-allowed') stopped = true;
+      };
+      recognition.onend = () => {
+        if (silence) clearTimeout(silence);
+        recogRef.current = null;
+        const heard = `${finals} ${interim}`.trim();
+        if (heard) {
+          setListening(false);
+          onResult(heard);
+          return;
+        }
+        // Nothing yet: keep the door open rather than stopping the call.
+        if (!stopped && waits < MAX_WAITS) {
+          waits += 1;
+          try {
+            start();
+            return;
+          } catch {
+            // fall through to a miss
+          }
+        }
+        setListening(false);
+        onFail?.();
+      };
+
+      recognition.start();
     };
 
     setListening(true);
     try {
-      recognition.start();
+      start();
     } catch {
       // start() throws if one is already running; treat it as a miss.
       setListening(false);
