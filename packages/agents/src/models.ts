@@ -44,9 +44,13 @@ export type Task =
  * which the brief calls out as worse than a visible failure).
  */
 const ROUTES: Record<Task, string> = {
-  // Asking the next question. High volume, latency-critical, low cost of a
-  // mediocre turn — the owner simply answers the next one.
-  'coach.converse': MODELS.haiku,
+  // The conversation itself. Was Haiku, for speed and cost. Moved to Sonnet
+  // on the owner's decision (2026-10-06): side by side on the same agent,
+  // Haiku read as scripted questions — three of four replies ended on a
+  // question, and one was "I'll save what you just told me" — while Sonnet
+  // understood, encouraged and asked less. The coach is the product the
+  // client judges; the turns cost a few cents more and run at low effort.
+  'coach.converse': MODELS.sonnet,
   // Deciding what to build. One call per conversation.
   //
   // Was Opus. Moved to Sonnet at low effort on the owner's instruction to cut

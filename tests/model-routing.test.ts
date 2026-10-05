@@ -75,8 +75,8 @@ describe('where the work goes', () => {
     expect(modelFor('coach.diagnose')).toBe(MODELS.sonnet);
   });
 
-  it('the conversation stays on Haiku, where latency is the product', () => {
-    expect(modelFor('coach.converse')).toBe(MODELS.haiku);
+  it('the conversation runs on Sonnet: it read as scripted on Haiku', () => {
+    expect(modelFor('coach.converse')).toBe(MODELS.sonnet);
   });
 
   it('and any of it can be moved back without a deploy', () => {

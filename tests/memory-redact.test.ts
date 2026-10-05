@@ -114,6 +114,28 @@ describe('real distress is answered with care and nothing about the business', (
   });
 });
 
+describe('their name now and then, not in every reply', () => {
+  const history = [
+    { role: 'assistant', content: "Eight months in — totally normal, Mona, that's the hardest stretch." },
+    { role: 'user', content: 'Mostly friends and family.' },
+  ];
+  it('drops the name when one of the last two replies used it', async () => {
+    const { lessName } = await import('../packages/agents/src/coach.js');
+    expect(lessName("That's the real leak, Mona — it's not that you lack leads.", 'Mona', history)).toBe(
+      "That's the real leak — it's not that you lack leads.",
+    );
+    expect(lessName("Mona, you're doing the hard part.", 'Mona', history)).toBe("You're doing the hard part.");
+    expect(lessName('You are not bad at this, Mona.', 'Mona', history)).toBe('You are not bad at this.');
+  });
+  it('keeps it when it has not been used lately', async () => {
+    const { lessName } = await import('../packages/agents/src/coach.js');
+    const fresh = [{ role: 'assistant', content: 'That makes sense.' }];
+    expect(lessName("You're not bad at this, Mona — you're doing the hard part.", 'Mona', fresh)).toBe(
+      "You're not bad at this, Mona — you're doing the hard part.",
+    );
+  });
+});
+
 describe('her machinery never reaches them', () => {
   it('says it in her own words', async () => {
     const { withoutMachinery } = await import('../packages/agents/src/coach.js');

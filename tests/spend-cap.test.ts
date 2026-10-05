@@ -99,6 +99,9 @@ beforeEach(() => {
   // Haiku output is $5/M, so 150,000 output tokens is $0.75 a call. Two calls
   // pass $1. Large on purpose: the point is a runaway, not a typical turn.
   stub.outputTokens = 150_000;
+  // The arithmetic above is Haiku's; pinned, so moving the coach to another
+  // model does not change what these tests measure.
+  process.env.MODEL_COACH_CONVERSE = 'claude-haiku-4-5';
   process.env.ANTHROPIC_API_KEY = 'test-key-not-used';
   delete process.env.DAILY_USD_CAP;
   delete process.env.ORG_DAILY_USD_CAP;

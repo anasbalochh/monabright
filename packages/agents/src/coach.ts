@@ -1352,12 +1352,37 @@ export function withoutMachinery(text: string): string {
   return out.charAt(0).toUpperCase() + out.slice(1);
 }
 
+/**
+ * Their name now and then, the way a friend uses it — not in every reply.
+ *
+ * Seen on Sonnet: "Mona, …", "…, Mona — …", "…, Mona, …" in four replies
+ * running, which reads as a script inserting a field. When either of the
+ * last two replies already used it, this one does without.
+ */
+export function lessName(text: string, name: string | null | undefined, history: { role: string; content: string }[]): string {
+  const n = name?.trim();
+  if (!n) return text;
+  const esc = n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const has = new RegExp(`\\b${esc}\\b`);
+  const recent = history.filter((m) => m.role === 'assistant').slice(-2);
+  if (!recent.some((m) => has.test(m.content)) || !has.test(text)) return text;
+  const out = text
+    .replace(new RegExp(`^${esc}\\s*[,—–-]\\s*`), '')
+    .replace(new RegExp(`,\\s*${esc}\\s*(?=[—–])`, 'g'), ' ')
+    .replace(new RegExp(`,\\s*${esc}\\s*(?=[.!?,])`, 'g'), '')
+    .replace(new RegExp(`\\s*[—–]\\s*${esc}\\s*(?=[.!?])`, 'g'), '')
+    .trim();
+  return out.charAt(0).toUpperCase() + out.slice(1);
+}
+
 export async function runCoachTurn(
   deps: CoachDeps,
   draft: DiagnosisDraft,
   history: { role: 'user' | 'assistant'; content: string }[],
 ) {
-  const result = await coachTurn(deps, draft, history);
+  const raw = await coachTurn(deps, draft, history);
+  // A composed summary keeps its "Hasan, here's what I'd set up for you".
+  const result = /Review my summary/.test(raw.text) ? raw : { ...raw, text: lessName(raw.text, deps.account?.profile.preferredName, history) };
   const said = [...history].reverse().find((m) => m.role === 'user')?.content ?? '';
   return { ...result, text: withoutHotline(careReply(withoutMachinery(withoutMonabright(result.text)), said)) };
 }
@@ -1505,6 +1530,9 @@ async function turn(
     task: 'coach.converse',
     agent: 'coach',
     channel: deps.channel ?? 'text',
+    // A conversation turn, not a hard problem: low effort keeps Sonnet quick.
+    // Ignored on a model that does not take it.
+    effort: 'low',
     // Knowledge layer first and byte-stable so it stays cached; the short
     // channel note goes after it and does not disturb the cache prefix.
     system: coachSystemPrompt(deps.channel ?? 'text'),
