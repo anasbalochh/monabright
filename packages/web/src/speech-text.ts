@@ -17,7 +17,8 @@ const SPELLED = /\b(WFG|IUL|SMD|EMD|EVC|BPM|CRM|TBB|BSSOE|SMS|A2P|CE|MD)\b/g;
 export function forSpeech(text: string): string {
   return text
     .replace(/[*_`#]/g, '')
-    .replace(/\n{2,}/g, '. ')
+    // A paragraph break is a full stop, unless the sentence already has one.
+    .replace(/([.!?])?\s*\n{2,}\s*/g, (_m, end?: string) => (end ? `${end} ` : '. '))
     .replace(/\n/g, ' ')
     .replace(SPELLED, (m) => m.split('').join(' '))
     .replace(/\s{2,}/g, ' ')

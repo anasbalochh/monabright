@@ -13,6 +13,10 @@ describe('abbreviations are said letter by letter', () => {
     );
     expect(forSpeech('Medical cover for your mom.')).toBe('Medical cover for your mom.');
   });
+  it('a paragraph break is one full stop, never two', () => {
+    expect(forSpeech('Good to see you back.\n\nWhat is on your mind')).toBe('Good to see you back. What is on your mind');
+    expect(forSpeech('A thought\n\nAnother')).toBe('A thought. Another');
+  });
 });
 
 describe('a reply is spoken in short pieces', () => {
