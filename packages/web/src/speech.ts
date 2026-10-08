@@ -205,7 +205,9 @@ export function useSpeech(): Speech {
     const Ctor = recognitionCtor();
     if (!Ctor) { onFail?.(); return; }
 
-    const QUIET_AFTER_SPEECH_MS = 1800;
+    // How long a pause ends their answer. 1.8 s felt slow to the client;
+    // 1.2 s still lets someone take a breath mid-sentence.
+    const QUIET_AFTER_SPEECH_MS = 1200;
     const MAX_WAITS = 4; // Chrome ends a silent session after ~7 s; about half a minute in all.
     let waits = 0;
     let finals = '';
