@@ -54,6 +54,9 @@ export interface Board {
 export interface AddOptions {
   custom?: Record<string, string>;
   onPipeline?: boolean;
+  /** Each in its own field, so neither is guessed from the other. */
+  phone?: string;
+  email?: string;
 }
 
 /**

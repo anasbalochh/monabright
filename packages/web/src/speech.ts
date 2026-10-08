@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { forSpeech, speechPieces } from './speech-text.js';
 
 /**
  * Voice in the browser.
@@ -34,20 +35,6 @@ function recognitionCtor(): (new () => Recognition) | null {
 }
 
 const canSpeak = () => typeof window !== 'undefined' && 'speechSynthesis' in window;
-
-/**
- * Sage's questions are written to be read on screen, so a few things have to
- * come out before they are spoken: markdown emphasis reads as noise, and the
- * blank line between paragraphs becomes a pause rather than a swallowed break.
- */
-function forSpeech(text: string): string {
-  return text
-    .replace(/[*_`#]/g, '')
-    .replace(/\n{2,}/g, '. ')
-    .replace(/\n/g, ' ')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
-}
 
 /**
  * One female English voice, the same one every time.
@@ -140,6 +127,8 @@ export function useSpeech(): Speech {
   }, []);
 
   const hush = useCallback(() => {
+    // Whatever was being said is over; nothing it was going to start follows.
+    sayToken.current += 1;
     if (canSpeak()) window.speechSynthesis.cancel();
     recogRef.current?.abort();
     recogRef.current = null;
@@ -169,26 +158,36 @@ export function useSpeech(): Speech {
     void voicesReady().then(() => {
       if (token !== sayToken.current) return;
       voiceRef.current = voiceRef.current ?? pickVoice();
-      const utterance = new SpeechSynthesisUtterance(forSpeech(text));
-      if (voiceRef.current) {
-        utterance.voice = voiceRef.current;
-        utterance.lang = voiceRef.current.lang;
-      }
-      utterance.rate = 1.02;
-      utterance.pitch = 1;
 
       let finished = false;
       const done = () => {
         if (finished) return;
         finished = true;
+        // Stopped on purpose (hush, or a newer reply): the mic stays shut.
+        if (token !== sayToken.current) return;
         setSpeaking(false);
         onDone?.();
       };
-      utterance.onend = done;
-      // A speech error must not strand the conversation with no way forward.
-      utterance.onerror = done;
 
-      window.speechSynthesis.speak(utterance);
+      const pieces = speechPieces(forSpeech(text));
+      pieces.forEach((piece, i) => {
+        const utterance = new SpeechSynthesisUtterance(piece);
+        if (voiceRef.current) {
+          utterance.voice = voiceRef.current;
+          utterance.lang = voiceRef.current.lang;
+        }
+        utterance.rate = 1.02;
+        utterance.pitch = 1;
+        if (i === pieces.length - 1) utterance.onend = done;
+        // A speech error must not strand the conversation with no way forward.
+        utterance.onerror = () => {
+          // Only the reply still being said is stopped; a newer one is not.
+          if (token === sayToken.current) window.speechSynthesis.cancel();
+          done();
+        };
+        window.speechSynthesis.speak(utterance);
+      });
+      if (!pieces.length) done();
     });
   }, []);
 

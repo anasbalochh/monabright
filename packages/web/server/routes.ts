@@ -835,9 +835,13 @@ async function route(
           })),
         );
       // Two rows: the person, and their position in a pipeline. See crm.ts.
+      const phone = String(body?.phone ?? '').trim();
+      const email = String(body?.email ?? '').trim();
       const added = await addLead(session.orgId, {
         name,
         contact,
+        ...(phone ? { phone } : {}),
+        ...(email ? { email } : {}),
         source: 'manual',
         ...(consents.length ? { consents } : {}),
         ...(body?.custom && typeof body.custom === 'object' ? { custom: body.custom as Record<string, unknown> } : {}),

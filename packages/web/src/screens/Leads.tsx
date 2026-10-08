@@ -106,7 +106,8 @@ export function Leads({
   onBack(): void;
 }) {
   const [name, setName] = useState("");
-  const [contact, setContact] = useState("");
+  const [phone, setPhone] = useState("");
+  const [email, setEmail] = useState("");
   /**
    * What the owner says this person agreed to.
    *
@@ -206,14 +207,20 @@ export function Leads({
   function add() {
     const n = name.trim();
     if (!n || busy) return;
+    const p = phone.trim();
+    const e = email.trim();
     setName("");
-    setContact("");
+    setPhone("");
+    setEmail("");
     setAgreedSms(false);
     setAgreedEmail(false);
     setRecent(n);
     setAdding(false);
     const values = Object.fromEntries(Object.entries(custom).filter(([, v]) => v.trim()));
-    onAdd(n, contact.trim(), { sms: agreedSms, email: agreedEmail }, {
+    // A box is only ticked for a channel they gave: no texts without a mobile.
+    onAdd(n, p || e, { sms: agreedSms && Boolean(p), email: agreedEmail && Boolean(e) }, {
+      ...(p ? { phone: p } : {}),
+      ...(e ? { email: e } : {}),
       ...(Object.keys(values).length ? { custom: values } : {}),
       ...(onPipeline ? {} : { onPipeline: false }),
     });
@@ -522,11 +529,28 @@ export function Leads({
             />
           </label>
           <label>
-            <span>Phone or email</span>
+            <span>Mobile</span>
             <input
-              value={contact}
-              placeholder="305-555-0142 or name@example.com"
-              onChange={(e) => setContact(e.target.value)}
+              type="tel"
+              value={phone}
+              placeholder="305-555-0142"
+              onChange={(e) => {
+                setPhone(e.target.value);
+                if (!e.target.value.trim()) setAgreedSms(false);
+              }}
+              onKeyDown={(e) => e.key === "Enter" && add()}
+            />
+          </label>
+          <label>
+            <span>Email</span>
+            <input
+              type="email"
+              value={email}
+              placeholder="name@example.com"
+              onChange={(e) => {
+                setEmail(e.target.value);
+                if (!e.target.value.trim()) setAgreedEmail(false);
+              }}
               onKeyDown={(e) => e.key === "Enter" && add()}
             />
           </label>
@@ -572,22 +596,24 @@ export function Leads({
             <input
               type="checkbox"
               checked={agreedSms}
+              disabled={!phone.trim()}
               onChange={(e) => setAgreedSms(e.target.checked)}
             />
             <span>
               <strong>Text</strong>
-              <em>Follow-up texts, with STOP to opt out</em>
+              <em>{phone.trim() ? "Follow-up texts, with STOP to opt out" : "Add their mobile to choose this"}</em>
             </span>
           </label>
           <label className="check">
             <input
               type="checkbox"
               checked={agreedEmail}
+              disabled={!email.trim()}
               onChange={(e) => setAgreedEmail(e.target.checked)}
             />
             <span>
               <strong>Email</strong>
-              <em>Follow-up emails, with an unsubscribe link</em>
+              <em>{email.trim() ? "Follow-up emails, with an unsubscribe link" : "Add their email to choose this"}</em>
             </span>
           </label>
           <p className="dim small">
