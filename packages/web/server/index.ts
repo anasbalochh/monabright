@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { handle } from './routes.js';
+import { handle, unexpectedReply } from './routes.js';
 import { liveReady } from './coach-live.js';
 
 /**
@@ -76,11 +76,16 @@ async function api(req: import('node:http').IncomingMessage, res: import('node:h
 
   let body: unknown = null;
   if (req.method === 'POST') {
+    const raw = await readBody(req);
     try {
-      body = JSON.parse(await readBody(req) || '{}');
+      body = JSON.parse(raw || '{}');
     } catch {
-      send(res, 400, { error: 'Body must be JSON' });
-      return true;
+      // Twilio's webhooks are form-encoded; nothing else takes a non-JSON body.
+      if (!url.pathname.startsWith('/api/twilio/')) {
+        send(res, 400, { error: 'Body must be JSON' });
+        return true;
+      }
+      body = Object.fromEntries(new URLSearchParams(raw));
     }
   }
 
@@ -95,15 +100,16 @@ async function api(req: import('node:http').IncomingMessage, res: import('node:h
     );
     if (!reply) send(res, 404, { error: `No route for ${req.method} ${url.pathname}` });
     else if (reply.stream) await sendStream(res, reply.status, reply.stream, reply.headers ?? {});
+    else if (reply.bytes) {
+      res.writeHead(reply.status, { 'content-length': reply.bytes.byteLength, ...(reply.headers ?? {}) });
+      res.end(Buffer.from(reply.bytes));
+    }
     else if (reply.text !== undefined) sendRaw(res, reply.status, reply.text, reply.headers ?? {});
     else send(res, reply.status, reply.body);
   } catch (err) {
-    // A missing key or an unreachable database surfaces here. The message is
-    // shown to the operator running this, not to a customer, so it stays
-    // specific rather than becoming "something went wrong".
-    const message = err instanceof Error ? err.message : String(err);
-    console.error(`${req.method} ${url.pathname} failed:`, message);
-    send(res, 500, { error: message });
+    const reply = unexpectedReply(req.method, url.pathname, err);
+    if (reply.text !== undefined) sendRaw(res, reply.status, reply.text, {});
+    else send(res, reply.status, reply.body);
   }
   return true;
 }
@@ -158,7 +164,7 @@ function sendRaw(
 async function sendStream(
   res: import('node:http').ServerResponse,
   status: number,
-  stream: (write: (chunk: string) => void) => Promise<void>,
+  stream: (write: (chunk: string | Uint8Array) => void) => Promise<void>,
   headers: Record<string, string>,
 ): Promise<void> {
   res.writeHead(status, headers);

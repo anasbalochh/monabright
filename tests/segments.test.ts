@@ -29,6 +29,9 @@ function stubDb(tables: Tables, due: { contact_id: string; occurrence: string }[
     async selectMany(table: string) {
       return (tables as Record<string, Record<string, unknown>[]>)[table] ?? [];
     },
+    async selectAll(table: string) {
+      return (tables as Record<string, Record<string, unknown>[]>)[table] ?? [];
+    },
     async selectOne(table: string, match: Record<string, unknown>) {
       const rows = (tables as Record<string, Record<string, unknown>[]>)[table] ?? [];
       return (

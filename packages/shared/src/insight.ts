@@ -72,8 +72,10 @@ export function computeSignals(snapshots: Snapshot[], targets: Target[]): Signal
     const pace = weeklyPace(sorted, t.key);
     if (pace !== null && gap > 0) {
       const weeksToTarget = pace > 0 ? gap / pace : null;
-      const weeksToDeadline = t.deadline
-        ? (t.deadline.getTime() - latest.takenAt.getTime()) / WEEK_MS
+      // Rows from the database carry the deadline as "2026-12-31", not a Date.
+      const deadline = t.deadline ? new Date(t.deadline) : null;
+      const weeksToDeadline = deadline
+        ? (deadline.getTime() - latest.takenAt.getTime()) / WEEK_MS
         : null;
       signals.push({
         kind: 'pace',
@@ -150,30 +152,6 @@ function score(s: Signal): number {
     case 'standing':
       return s.gap <= 0 ? 10 : 30 + (1 - Math.min(1, s.pct)) * 20;
   }
-}
-
-/**
- * Guard against believing a bad extraction run.
- *
- * A parse error that halves an agent's production count must never quietly
- * become their dashboard, so a move beyond the threshold is flagged for review
- * rather than written over the last good reading.
- */
-export function flagImplausible(
-  latest: Snapshot,
-  previous: Snapshot | undefined,
-  maxRelativeMove = 0.5,
-): string[] {
-  if (!previous) return [];
-  const flags: string[] = [];
-  for (const [key, to] of Object.entries(latest.metrics)) {
-    const from = previous.metrics[key];
-    if (from === undefined || from === 0) continue;
-    if (Math.abs(to - from) / Math.abs(from) > maxRelativeMove) {
-      flags.push(`${key} moved from ${from} to ${to} since ${previous.takenAt.toISOString()}`);
-    }
-  }
-  return flags;
 }
 
 const round = (n: number) => Math.round(n * 10) / 10;

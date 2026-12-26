@@ -1,4 +1,4 @@
-import { missingSmsClauses } from '@monabright/shared';
+import { compliantConsent, missingSmsClauses } from '@monabright/shared';
 import { esc } from './capture.js';
 import type { Session } from './sessions.js';
 
@@ -39,21 +39,44 @@ interface Publisher {
   email: string;
   phone: string;
   state: string;
+  /** The wording beside the marketing box. */
   consentText: string;
+  /** The wording beside the box for the lead's own enquiry and appointments. */
+  transactionalText: string;
 }
 
 function publisher(session: Session): Publisher {
   const business = session.approved?.business;
   const consent = session.plan?.plan.actions.find((a) => a.actionId === 'consent.enable');
-  const wording = (consent?.input ?? {}) as { marketingText?: string };
+  const wording = (consent?.input ?? {}) as { marketingText?: string; transactionalText?: string };
+  const standard = compliantConsent(business?.legalName ?? '');
 
   return {
     legalName: business?.legalName ?? 'this business',
     email: business?.email ?? '',
     phone: business?.phone ?? '',
     state: business?.state ?? '',
-    consentText: wording.marketingText ?? session.capture?.consentText ?? '',
+    consentText: wording.marketingText ?? session.capture?.consentText ?? standard.marketingText,
+    transactionalText:
+      wording.transactionalText ?? session.capture?.transactionalText ?? standard.transactionalText,
   };
+}
+
+/** The wording beside each box, as the form shows it. */
+function consentWording(p: Publisher): string {
+  const boxes = [
+    p.consentText ? ['Texts or emails about coverage and offers', p.consentText] : null,
+    p.transactionalText
+      ? ['Texts or emails about your appointments and application', p.transactionalText]
+      : null,
+  ].filter((b): b is string[] => b !== null);
+  if (!boxes.length) return '';
+  return (
+    `  <p>Each box on our form is optional and unticked, and shows its own wording:</p>\n` +
+    boxes
+      .map(([label, text]) => `  <div class="key"><p><strong>${esc(label!)}</strong><br />${esc(text!)}</p></div>`)
+      .join('\n')
+  );
 }
 
 const STYLE = `
@@ -76,7 +99,13 @@ const STYLE = `
   a { color:oklch(55% .055 165); }
 `;
 
-function shell(title: string, who: string, key: string, current: PolicyPage, body: string): string {
+function shell(
+  title: string,
+  who: string,
+  key: string,
+  current: PolicyPage,
+  body: string,
+): string {
   const other = current === 'privacy' ? 'terms' : 'privacy';
   const otherLabel = current === 'privacy' ? 'Terms of Service' : 'Privacy Policy';
 
@@ -146,7 +175,7 @@ ${contactLines(p)}
     required to submit our form. Message frequency varies. Message and data rates may apply.
     Reply <strong>STOP</strong> to any message to opt out, or <strong>HELP</strong> for help.
   </p>
-  ${p.consentText ? `<p>The wording shown beside the consent box on our form is:</p>\n  <div class="key"><p>${esc(p.consentText)}</p></div>` : ''}
+${consentWording(p)}
 
   <h2>How long we keep it</h2>
   <p>
@@ -235,6 +264,7 @@ export function renderPublishedPolicy(
   published: {
     key: string;
     consentText: string;
+    transactionalText: string;
     business: { legalName: string; email: string; phone: string; state: string };
   },
   page: PolicyPage,
@@ -245,6 +275,7 @@ export function renderPublishedPolicy(
     phone: published.business.phone,
     state: published.business.state,
     consentText: published.consentText,
+    transactionalText: published.transactionalText,
   };
   const body = page === 'privacy' ? privacyBody(p) : termsBody(p);
   return shell(

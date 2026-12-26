@@ -6,6 +6,9 @@ import type {
   RefusalReason,
   SendResult,
 } from '@monabright/shared';
+import { channelFor, withoutStopLine, withStopLine } from './channel.js';
+import { eachOne } from './each.js';
+import { confirmOptIns } from './optin.js';
 import { notifyOwner, sendEmail, sendSms, type SendDeps } from './send.js';
 
 /**
@@ -55,6 +58,10 @@ export interface TickResult {
    * one summary object carries both.
    */
   skippedSteps: number;
+  /** People this run could not handle. They are tried again in five minutes. */
+  failed: number;
+  /** Opt-in confirmations sent this tick. */
+  confirmed?: number;
 }
 
 export interface EnrollmentRow {
@@ -63,6 +70,8 @@ export interface EnrollmentRow {
   contact_id: string;
   step_index: number;
   status: string;
+  /** Which time round this is, for a follow-up that starts again each week or year. */
+  run?: number;
 }
 
 interface StepRow {
@@ -90,11 +99,16 @@ interface ContactRow {
  */
 const RETRY_AFTER_MINUTES: Record<RefusalReason, number | 'stop' | 'skip'> = {
   campaign_not_approved: 60,
+  // Paused by us, and lifted by us: the follow-up waits where it is.
+  texting_suspended: 60,
   quiet_hours: 60,
   rate_limited: 5,
   daily_cap_reached: 60,
+  // The carrier or email service said not now.
+  send_failed: 60,
   no_consent: 'stop',
   opted_out: 'stop',
+  bad_address: 'stop',
 
   // 'skip', and this is the one worth explaining. The other two dispositions
   // are about the person being messaged; this one is not about them at all.
@@ -107,6 +121,17 @@ const RETRY_AFTER_MINUTES: Record<RefusalReason, number | 'stop' | 'skip'> = {
   // So the nudge is lost, recorded as refused, and the follow-up carries on.
   notifications_off: 'skip',
 };
+
+/**
+ * The name one message goes by at the send gate.
+ *
+ * Stable across retries, so a message that waited for approval and then went
+ * out cannot also go out a second time. A follow-up that comes round again is a
+ * new message each time, so from the second run on the key says which: without
+ * it every weekly and yearly send went once and never again.
+ */
+export const messageKey = (e: Pick<EnrollmentRow, 'id' | 'step_index' | 'run'>): string =>
+  `${e.id}:${(e.run ?? 1) > 1 ? `run${e.run}:` : ''}${e.step_index}`;
 
 /**
  * Runs a batch that has already been claimed.
@@ -127,10 +152,9 @@ export async function runClaimed(
     finished: 0,
     stopped: 0,
     skippedSteps: 0,
+    failed: 0,
   };
-  for (const enrollment of claimed) {
-    await runOne(db, enrollment, deps, now, result);
-  }
+  result.failed = await eachOne(claimed, (e) => `follow-up ${e.id}`, (e) => runOne(db, e, deps, now, result));
   return result;
 }
 
@@ -146,10 +170,18 @@ export async function tickOrg(
   deps: RunnerDeps,
 ): Promise<TickResult> {
   return withOrg(orgId, async (db) => {
+    // First, so someone who just agreed to texts hears that before anything else.
+    // On its own: a confirmation that cannot be worked out is no reason to
+    // hold every follow-up this agent has.
+    let confirmed = 0;
+    const unconfirmed = await eachOne([orgId], (id) => `opt-in confirmations for ${id}`, async () => {
+      confirmed = await confirmOptIns(db, { provider: deps.provider, now: deps.now });
+    });
     const due = await db.rpcForOrg<EnrollmentRow[]>('claim_due_enrollments', {
       p_limit: deps.batch ?? 50,
     });
-    return runClaimed(db, Array.isArray(due) ? due : [], deps);
+    const result = await runClaimed(db, Array.isArray(due) ? due : [], deps);
+    return { ...result, confirmed, failed: result.failed + unconfirmed };
   });
 }
 
@@ -175,9 +207,7 @@ async function runOne(
 
   const contact = await db.selectOne<ContactRow>('contacts', { id: enrollment.contact_id });
 
-  // Stable across retries, so a message that waited for approval and then went
-  // out cannot also go out a second time.
-  const idempotencyKey = `${enrollment.id}:${enrollment.step_index}`;
+  const idempotencyKey = messageKey(enrollment);
 
   let outcome: SendResult;
 
@@ -201,10 +231,17 @@ async function runOne(
       },
     );
   } else {
+    // A step written as a text goes by email when a text cannot reach this
+    // person and they agreed to email. See channelFor().
+    const channel =
+      step.channel === 'sms' && contact
+        ? await channelFor(db, { ...contact, id: enrollment.contact_id }, 'marketing')
+        : step.channel;
+
     // No address for this channel is not a refusal — there is nothing to
     // refuse. The enrollment stops rather than retrying something that cannot
     // change.
-    const to = step.channel === 'email' ? contact?.email : contact?.phone;
+    const to = channel === 'email' ? contact?.email : contact?.phone;
     if (!to) {
       await db.update('enrollments', enrollment.id, { status: 'stopped' });
       result.stopped += 1;
@@ -214,15 +251,21 @@ async function runOne(
     // One chokepoint per channel, chosen by the step. Both apply consent, STOP
     // and the idempotency key; only the SMS one applies carrier rules, because
     // only SMS has carriers. See sendEmail() for why that difference is real.
-    const send = deps.send ?? (step.channel === 'email' ? sendEmail : sendSms);
+    const send = deps.send ?? (channel === 'email' ? sendEmail : sendSms);
+    const words = renderForContact(step.body, contact);
     outcome = await send(
       { db, provider: deps.provider, now: () => now },
       {
         orgId: db.orgId,
         contactId: enrollment.contact_id,
         to,
-        body: renderForContact(step.body, contact),
-        ...(step.channel === 'email' && step.subject ? { subject: renderForContact(step.subject, contact) } : {}),
+        body:
+          channel === 'sms'
+            ? await withStopLine(db, enrollment.contact_id, words)
+            : step.channel === 'sms'
+              ? withoutStopLine(words)
+              : words,
+        ...(channel === 'email' && step.subject ? { subject: renderForContact(step.subject, contact) } : {}),
         kind: 'marketing',
         idempotencyKey,
       },
@@ -230,7 +273,13 @@ async function runOne(
   }
 
   if (outcome.status === 'refused') {
-    const after = RETRY_AFTER_MINUTES[outcome.reason];
+    const rule = RETRY_AFTER_MINUTES[outcome.reason];
+    // A final no on an alert is about the agent's phone, not this lead: the
+    // agent who texted STOP to their own alerts is not a lead who did. Nor may
+    // an alert with nowhere to go yet hold back the lead's own messages, which
+    // no longer wait for the campaign.
+    const after =
+      step.audience === 'owner' && (rule === 'stop' || outcome.reason === 'campaign_not_approved') ? 'skip' : rule;
     result.waiting[outcome.reason] = (result.waiting[outcome.reason] ?? 0) + 1;
 
     if (after === 'stop') {

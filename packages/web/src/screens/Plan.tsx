@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { SessionView } from '../api.js';
 
 /**
@@ -21,11 +22,14 @@ export function Plan({
   busy: boolean;
   errors: string[];
   onBack(): void;
-  onBuild(): void;
+  /** Whether the follow-up also starts for the people already waiting in the CRM. */
+  onBuild(startOlder: boolean): void;
   onRestart(): void;
   onLeads(): void;
 }) {
   const built = session.built;
+  const older = session.planOlder;
+  const [startOlder, setStartOlder] = useState(true);
 
   return (
     <div className="page">
@@ -36,7 +40,9 @@ export function Plan({
           </h2>
           <p className="sub" style={{ marginTop: 6 }}>
             {built?.ok
-              ? "It's live and working for you."
+              ? built.textsWait
+                ? 'Your CRM is ready. Your follow-up starts by email, and texts join once they are approved.'
+                : "It's live and working for you."
               : 'In order. Approve it and it gets applied the same way every time.'}
           </p>
         </div>
@@ -59,6 +65,12 @@ export function Plan({
             <div className="messages">
               <h3>The messages</h3>
               <p className="sub">Exactly what will be sent, and when. {'{first_name}'} becomes each person's name.</p>
+              {session.planMessages!.some((seq) => seq.channel === 'sms') && (
+                <p className="sub">
+                  Texts go out once the carriers have approved your business. Until then the same words go by
+                  email, only to people who agreed to email.
+                </p>
+              )}
               {session.planMessages!.map((seq) => (
                 <details key={seq.name} className="msgseq">
                   <summary>
@@ -79,6 +91,30 @@ export function Plan({
               ))}
             </div>
           )}
+          {!built?.ok && older && older.carried + older.waiting > 0 && (
+            <div className="olderleads">
+              <h3>The people already in your CRM</h3>
+              {older.carried > 0 && (
+                <p className="sub">
+                  {people(older.carried)} {older.carried === 1 ? 'moves' : 'move'} onto the new pipeline, in the
+                  same place as now. Moving them sends nothing.
+                </p>
+              )}
+              {older.waiting > 0 && (
+                <label className="check">
+                  <input type="checkbox" checked={startOlder} onChange={(e) => setStartOlder(e.target.checked)} />
+                  <span>
+                    <strong>Start the new-lead follow-up for {people(older.waiting)} too</strong>
+                    <em>
+                      New leads who agreed to be contacted and have never been in a follow-up. The first message
+                      goes as soon as this is built. Anyone who agreed to texts only gets it once your texting is
+                      approved.
+                    </em>
+                  </span>
+                </label>
+              )}
+            </div>
+          )}
           {session.approved?.business?.entityType === 'sole_proprietor' && (
             <div className="callout" style={{ marginTop: 18 }}>
               <strong>Sized to your sending limit</strong>
@@ -91,37 +127,49 @@ export function Plan({
 
         {errors.length > 0 && (
           <div className="callout bad">
-            <strong>The plan was rejected</strong>
-            <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
-              {errors.map((e) => (
-                <li key={e} className="mono">{e}</li>
-              ))}
-            </ul>
+            <strong>The plan is not ready</strong>
+            Nothing was built. Go back to the summary and ask for the build again.
+            <details style={{ marginTop: 8 }}>
+              <summary>What went wrong</summary>
+              <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+                {errors.map((e) => (
+                  <li key={e} className="mono">{e}</li>
+                ))}
+              </ul>
+            </details>
           </div>
         )}
 
         {built && !built.ok && (
           <div className="callout bad">
-            <strong>Refused at {built.failedAt?.actionId}</strong>
-            {built.failedAt?.error}
-            <p style={{ marginTop: 8 }}>
-              Everything created before this point was rolled back, so you are not left with half
-              a CRM.
-            </p>
+            <strong>The build did not finish</strong>
+            Everything from this try was taken back, so you are not left with half a CRM. Try the build again.
+            <details style={{ marginTop: 8 }}>
+              <summary>What went wrong</summary>
+              <p className="mono" style={{ margin: '6px 0 0' }}>
+                {built.failedAt?.actionId}: {built.failedAt?.error}
+              </p>
+            </details>
           </div>
         )}
 
-        {built?.ok && built.onHold && (
+        {built?.ok && built.textsWait && (
           <div className="callout">
-            <strong>Your CRM is built. Text messages are on hold.</strong>
-            Carriers have to approve your business before any text can be delivered, and the
-            registration cannot be sent yet. Until then your follow-up still runs by email, and
-            texts wait. What it needs:
-            <ul style={{ margin: '8px 0 0', paddingLeft: 18 }}>
-              {built.onHold.split('\n').filter(Boolean).map((line, i) => (
-                <li key={i}>{line}</li>
-              ))}
-            </ul>
+            <strong>Text messages are not on yet</strong>
+            Carriers have to approve your business before any text can be delivered. Until then your
+            follow-up goes by email to people who agreed to email. For anyone who agreed only to
+            texts, the message waits and goes out after approval. Register your business on the
+            Texting registration page of your CRM.
+            {built.onHold && (
+              <>
+                {' '}What the registration still needs:
+                <ul style={{ margin: '8px 0 0', paddingLeft: 18 }}>
+                  {built.onHold.split('\n').filter(Boolean).map((line, i) => (
+                    <li key={i}>{line}</li>
+                  ))}
+                </ul>
+              </>
+            )}
           </div>
         )}
 
@@ -136,6 +184,12 @@ export function Plan({
                 </div>
               ))}
             </div>
+            {built.older && built.older.carried + built.older.started > 0 && (
+              <p className="sub" style={{ marginTop: 14 }}>
+                {built.older.carried > 0 && `${people(built.older.carried)} moved onto the new pipeline. `}
+                {built.older.started > 0 && `The follow-up started for ${people(built.older.started)} already in your CRM.`}
+              </p>
+            )}
             <div className="callout good" style={{ marginTop: 18 }}>
               <strong>{built.effects.length} {built.effects.length === 1 ? 'thing' : 'things'} set up</strong>
               Each one is kept against the plan you approved, so you can always see exactly what
@@ -186,7 +240,7 @@ export function Plan({
               </button>
             </>
           ) : (
-            <button className="btn" onClick={onBuild} disabled={busy || (session.plan ?? []).length === 0}>
+            <button className="btn" onClick={() => onBuild(Boolean(older?.waiting) && startOlder)} disabled={busy || (session.plan ?? []).length === 0}>
               {busy ? 'Building…' : 'Approve and build'}
             </button>
           )}
@@ -195,6 +249,8 @@ export function Plan({
     </div>
   );
 }
+
+const people = (n: number) => `${n} ${n === 1 ? 'person' : 'people'}`;
 
 /**
  * What was built, in the agent's words. The card showed table names —

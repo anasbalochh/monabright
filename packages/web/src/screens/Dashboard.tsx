@@ -1,8 +1,17 @@
 import { useState } from 'react';
-import { api, type Board, type DashboardView, type Signal, type TeamMember } from '../api.js';
+import {
+  api,
+  type Board,
+  type DashboardView,
+  type OverviewCounts,
+  type Signal,
+  type TeamMember,
+  type TextingStatus,
+} from '../api.js';
 import { Drawer } from '../components/Drawer.js';
 import { Avatar, Icon } from '../components/Icon.js';
 import { ago, focusList, formatValue, humanKey, type FocusItem } from './focus.js';
+import { setupSteps, type SetupStep } from './setup.js';
 
 /**
  * Where the business stands.
@@ -12,37 +21,46 @@ import { ago, focusList, formatValue, humanKey, type FocusItem } from './focus.j
  * will never trust it again — so the model's only job anywhere near this is
  * wording, and it does not do arithmetic.
  *
- * The readings are typed in. WFG has no API, and a dashboard that works on day
- * one beats one that waits for a scraper that does not exist yet. Two readings
- * a week apart are enough to say whether somebody is on pace; until the second
+ * The readings are typed in by the agent; nothing is read from WFG. Two
+ * readings a week apart are enough to say whether somebody is on pace; until the second
  * one, this says so rather than drawing a flat line and implying it.
  *
  * Laid out as the brief asks for it: where you stand against the target, what
  * changed, the risks, and what to focus on — with the pipeline and the newest
  * leads beside them, because that is where the next number comes from.
  */
-type Go = 'board' | 'table' | 'team';
+type Go = 'board' | 'table' | 'team' | 'schedule' | 'diary' | 'texting' | 'add' | 'sage';
 
 export function Dashboard({
   sessionId,
   view,
   error: loadError,
+  notBuilt,
   onChange,
   board,
+  counts,
+  texting,
   members,
   owner,
   onGo,
+  onOpenLead,
 }: {
   sessionId: string;
   view: DashboardView | null;
-  /** Why it could not be read. Usually: no dashboard was in the build. */
+  /** Why it could not be read. */
   error?: string;
+  /** The build had no dashboard: the cards for typed-in numbers are left out. */
+  notBuilt?: boolean;
   onChange(next: DashboardView): void;
   board: Board;
+  /** What the CRM counted by itself. Null until it is read. */
+  counts: OverviewCounts | null;
+  texting: TextingStatus | null;
   /** The roster, when the build has one; its risks belong in the focus list. */
   members: TeamMember[] | null;
   owner?: string;
   onGo(tab: Go): void;
+  onOpenLead?(leadId: string): void;
 }) {
   const [recording, setRecording] = useState(false);
   const [values, setValues] = useState<Record<string, string>>({});
@@ -109,6 +127,11 @@ export function Dashboard({
   const first = owner?.split(/\s+/)[0];
   const leads = board.leads.filter((l) => !l.sample && l.onPipeline !== false);
   const thisWeek = leads.filter((l) => Date.now() - l.createdAt < 7 * 24 * 60 * 60 * 1000).length;
+  // Leads per stage, counted once: the funnel used to count every stage again
+  // for each of its rows, just to find the longest bar.
+  const perStage = new Map<string, number>();
+  for (const l of leads) perStage.set(l.stage, (perStage.get(l.stage) ?? 0) + 1);
+  const widest = Math.max(1, ...board.stages.map((s) => perStage.get(s) ?? 0));
 
   return (
     <div className="ov">
@@ -139,7 +162,19 @@ export function Dashboard({
           <Icon name="alert" size={16} /> {loadError}
         </div>
       )}
-      {!view && !loadError && <div className="ov-note">Reading your numbers…</div>}
+      {texting && <Setup steps={setupSteps(board, texting)} onGo={onGo} />}
+
+      <section className="kpis counted" aria-label="Your CRM right now">
+        <Count label="New leads" n={thisWeek} note="in the last 7 days" onOpen={() => onGo('table')} />
+        <Count label="Being followed up" n={counts?.following} note="people, right now" onOpen={() => onGo('schedule')} />
+        <Count label="Messages sent" n={counts?.sent} note="in the last 7 days" onOpen={() => onGo('schedule')} />
+        <Count label="Meetings booked" n={counts?.meetings} note="still to come" onOpen={() => onGo('diary')} />
+        {texting?.state === 'live' && (
+          <Count label="Replies by text" n={counts?.replies} note="in the last 7 days" onOpen={() => onGo('table')} />
+        )}
+      </section>
+
+      {!view && !loadError && !notBuilt && <div className="ov-note">Reading your numbers…</div>}
 
       {view && keys.length > 0 && (
         <section className="kpis">
@@ -157,7 +192,7 @@ export function Dashboard({
 
       <div className="ov-cols">
         <div className="ov-col">
-        <section className="card ov-target">
+        {!notBuilt && <section className="card ov-target">
           <header className="card-head">
             <h2>
               <Icon name="target" size={16} /> Where you stand
@@ -210,8 +245,7 @@ export function Dashboard({
               )}
             </div>
           )}
-        </section>
-
+        </section>}
 
         <section className="card ov-pipe">
           <header className="card-head">
@@ -228,8 +262,8 @@ export function Dashboard({
           </div>
           <div className="funnel">
             {board.stages.map((stage, i) => {
-              const n = leads.filter((l) => l.stage === stage).length;
-              const max = Math.max(1, ...board.stages.map((s) => leads.filter((l) => l.stage === s).length));
+              const n = perStage.get(stage) ?? 0;
+              const max = widest;
               return (
                 <div className="funnel-row" key={stage}>
                   <span className="funnel-name">{stage}</span>
@@ -265,7 +299,13 @@ export function Dashboard({
                   <li key={lead.id}>
                     <Avatar name={lead.name} size={34} />
                     <div>
-                      <strong>{lead.name}</strong>
+                      {onOpenLead ? (
+                        <button className="openlead" onClick={() => onOpenLead(lead.id)}>
+                          {lead.name}
+                        </button>
+                      ) : (
+                        <strong>{lead.name}</strong>
+                      )}
                       <span className="dim">{lead.contact || 'No contact info'}</span>
                     </div>
                     <span className="stagepill" style={{ ['--c' as string]: stageColor(board.stages.indexOf(lead.stage)) }}>
@@ -441,6 +481,57 @@ export function Dashboard({
         </div>
       </Drawer>
     </div>
+  );
+}
+
+/**
+ * What is left to set up, and whose turn it is.
+ *
+ * Shown until all of it is done, then never again.
+ */
+function Setup({ steps, onGo }: { steps: SetupStep[]; onGo(to: Go): void }) {
+  const done = steps.filter((s) => s.done).length;
+  if (done === steps.length) return null;
+  // The first thing the agent can do, so one step stands out and not three.
+  const next = steps.find((s) => !s.done && !s.waiting);
+  return (
+    <section className="card setup">
+      <header className="card-head">
+        <h2>
+          <Icon name="check" size={16} /> Getting set up
+        </h2>
+        <span className="dim">
+          {done} of {steps.length} done
+        </span>
+      </header>
+      <ol className="setup-steps">
+        {steps.map((s, i) => (
+          <li key={s.key} className={s.done ? 'done' : s === next ? 'next' : ''}>
+            <span className="setup-n">{s.done ? <Icon name="check" size={13} /> : i + 1}</span>
+            <div>
+              <strong>{s.title}</strong>
+              <p>{s.detail}</p>
+            </div>
+            {s.go && (
+              <button className={s === next ? 'btn small' : 'linkbtn'} onClick={() => onGo(s.go!.to)}>
+                {s.go.label}
+              </button>
+            )}
+          </li>
+        ))}
+      </ol>
+    </section>
+  );
+}
+
+/** A number the CRM counted, which opens where it came from. */
+function Count({ label, n, note, onOpen }: { label: string; n: number | undefined; note: string; onOpen(): void }) {
+  return (
+    <button className="kpi" onClick={onOpen}>
+      <span className="kpi-label">{label}</span>
+      <strong className="kpi-value">{n ?? '—'}</strong>
+      <span className="kpi-foot dim">{note}</span>
+    </button>
   );
 }
 

@@ -18,10 +18,9 @@ export type Task =
   | 'coach.converse'
   | 'coach.diagnose'
   | 'builder.plan'
-  | 'extract.repair'
-  | 'extract.read'
   | 'insight.narrate'
-  | 'inbound.classify';
+  | 'inbound.classify'
+  | 'texting.help';
 
 /**
  * Which model does which job.
@@ -39,9 +38,7 @@ export type Task =
  *     is not a cost tradeoff at all — Opus simply does not fit the channel.
  *
  * What stays on Opus is what cannot be re-run cheaply if it is wrong: deciding
- * what is actually costing this agent money, and repairing a portal page map
- * (a confidently wrong repair puts wrong numbers on every client's dashboard,
- * which the brief calls out as worse than a visible failure).
+ * what is actually costing this agent money.
  */
 const ROUTES: Record<Task, string> = {
   // The conversation itself. Was Haiku, for speed and cost. Moved to Sonnet
@@ -68,11 +65,10 @@ const ROUTES: Record<Task, string> = {
   // back for correction, and the executor validates again before anything is
   // built. A wrong plan is refused, not built.
   'builder.plan': MODELS.haiku,
-  // A wrong repair reaches every client's dashboard silently. Stays on Opus.
-  'extract.repair': MODELS.opus,
-  'extract.read': MODELS.sonnet,
   'insight.narrate': MODELS.sonnet,
   'inbound.classify': MODELS.haiku,
+  // Short answers from facts written into its prompt, while someone waits.
+  'texting.help': MODELS.haiku,
 };
 
 /**

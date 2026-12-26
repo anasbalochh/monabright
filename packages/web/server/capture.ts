@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { compliantConsent } from '@monabright/shared';
 import { liveReady } from './coach-live.js';
 import { addLead } from './crm.js';
 import { getSession, type ConsentRecord, type Lead, type Session } from './sessions.js';
@@ -34,8 +35,13 @@ export interface CaptureForm {
   key: string;
   name: string;
   fields: { key: string; label: string; required: boolean }[];
-  /** The exact wording shown beside the boxes, and stored with the consent. */
+  /** The exact wording beside the marketing box, stored with that consent. */
   consentText: string;
+  /**
+   * The wording beside the box for the lead's own enquiry and appointments.
+   * Absent on forms published before each box kept its own wording.
+   */
+  transactionalText?: string;
 }
 
 /**
@@ -53,9 +59,10 @@ export function publishForm(session: Session): CaptureForm | null {
     fields?: { key: string; label: string; required?: boolean }[];
   };
   const consent = session.plan?.plan.actions.find((a) => a.actionId === 'consent.enable');
-  const consentText =
-    ((consent?.input ?? {}) as { marketingText?: string }).marketingText ??
-    'You agree to receive messages. Reply STOP to opt out, HELP for help.';
+  const wording = (consent?.input ?? {}) as { marketingText?: string; transactionalText?: string };
+  const standard = compliantConsent(session.approved?.business.legalName ?? '');
+  const consentText = wording.marketingText ?? standard.marketingText;
+  const transactionalText = wording.transactionalText ?? standard.transactionalText;
 
   const form: CaptureForm = {
     key: randomUUID().slice(0, 8),
@@ -66,6 +73,7 @@ export function publishForm(session: Session): CaptureForm | null {
       required: Boolean(f.required),
     })),
     consentText,
+    transactionalText,
   };
 
   session.capture = form;
@@ -106,6 +114,7 @@ export function formHtml(form: {
   name: string;
   fields: { key: string; label: string; required: boolean }[];
   consentText: string;
+  transactionalText: string;
   owner: string;
 }): string {
   const owner = form.owner;
@@ -142,11 +151,16 @@ export function formHtml(form: {
   .consent { display:flex; flex-direction:row; gap:10px; align-items:flex-start; margin:14px 0;
              font-size:13px; color:oklch(26% .02 150); }
   .consent input { margin-top:3px; }
+  .consent b { display:block; font-weight:500; }
+  .consent small { display:block; margin-top:3px; font-size:12px; color:oklch(52% .02 150); }
   .terms { font-size:12px; color:oklch(52% .02 150); border-top:1px solid oklch(90% .012 145);
            margin-top:18px; padding-top:14px; }
   .terms a { color:oklch(55% .055 165); }
   button { width:100%; margin-top:18px; padding:12px; border:none; border-radius:10px;
            background:oklch(55% .055 165); color:#fff; font:inherit; font-weight:500; cursor:pointer; }
+  button:disabled { opacity:.6; cursor:default; }
+  .problem { margin:14px 0 0; font-size:14px; color:oklch(50% .14 30); }
+  .problem:empty { display:none; }
   .done { display:none; }
   .ok .done { display:block; }
   .ok form { display:none; }
@@ -159,24 +173,32 @@ export function formHtml(form: {
   <form id="f">
     ${form.fields.map(field).join('')}
 
+    <!-- Each box carries its own wording. One paragraph under both read as if
+         the marketing wording covered appointment messages too, and a carrier
+         checks that each box says what it covers. -->
     <label class="consent">
       <input type="checkbox" name="consent_marketing" value="yes" />
-      <span>Text or email me about coverage and offers. Optional.</span>
+      <span>
+        <b>Text or email me about coverage and offers. Optional.</b>
+        <small>${esc(form.consentText)}</small>
+      </span>
     </label>
 
     <label class="consent">
       <input type="checkbox" name="consent_transactional" value="yes" />
-      <span>Text or email me about my appointments and application. Optional.</span>
+      <span>
+        <b>Text or email me about my appointments and application. Optional.</b>
+        <small>${esc(form.transactionalText)}</small>
+      </span>
     </label>
 
     <!-- The links matter as much as the wording: a carrier reviewing this
          campaign follows them to check the policy says what this box says. -->
     <p class="terms">
-      ${esc(form.consentText)}
-      <br />
       <a href="/f/${esc(form.key)}/privacy">Privacy Policy</a> ·
       <a href="/f/${esc(form.key)}/terms">Terms of Service</a>
     </p>
+    <p class="problem" id="problem" role="alert"></p>
     <button type="submit">Send</button>
   </form>
 
@@ -186,16 +208,29 @@ export function formHtml(form: {
   </div>
 </div>
 <script>
-  document.getElementById('f').addEventListener('submit', async (e) => {
+  const form = document.getElementById('f');
+  const problem = document.getElementById('problem');
+  form.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const data = Object.fromEntries(new FormData(e.target).entries());
-    const res = await fetch('/api/f/${form.key}', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(data),
-    });
-    if (res.ok) document.getElementById('card').classList.add('ok');
-    else alert((await res.json().catch(() => ({}))).error || 'Something went wrong.');
+    const button = form.querySelector('button');
+    if (button.disabled) return;
+    const data = Object.fromEntries(new FormData(form).entries());
+    button.disabled = true;
+    button.textContent = 'Sending…';
+    problem.textContent = '';
+    try {
+      const res = await fetch('/api/f/${form.key}', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(data),
+      });
+      if (res.ok) document.getElementById('card').classList.add('ok');
+      else problem.textContent = (await res.json().catch(() => ({}))).error || 'That did not go through. Please try again in a minute.';
+    } catch {
+      problem.textContent = 'That did not go through. Check your internet connection and try again.';
+    }
+    button.disabled = false;
+    button.textContent = 'Send';
   });
 </script>
 </body></html>`;
@@ -219,6 +254,7 @@ export function renderPublicForm(published: {
   name: string;
   fields: { key: string; label: string; required: boolean }[];
   consentText: string;
+  transactionalText: string;
   business: { legalName: string };
 }): string {
   return formHtml({
@@ -226,8 +262,20 @@ export function renderPublicForm(published: {
     name: published.name,
     fields: published.fields,
     consentText: published.consentText,
+    transactionalText: published.transactionalText,
     owner: published.business.legalName,
   });
+}
+
+/**
+ * The second box's wording. A form published before each box kept its own
+ * wording has none, and gets the same compliant text new forms are given.
+ */
+function transactionalWording(session: Session): string {
+  return (
+    session.capture?.transactionalText ??
+    compliantConsent(session.approved?.business.legalName ?? '').transactionalText
+  );
 }
 
 /** Demo mode's form, from the session that produced it. */
@@ -240,6 +288,7 @@ export async function renderForm(key: string): Promise<string | null> {
     name: form.name,
     fields: form.fields,
     consentText: form.consentText,
+    transactionalText: transactionalWording(session),
     owner: session.approved?.business.legalName ?? 'this business',
   });
 }
@@ -276,7 +325,7 @@ export async function submitLead(
       kind,
       granted: value(`consent_${kind}`) === 'yes',
       source: `form:${form.key}`,
-      textShown: form.consentText,
+      textShown: kind === 'marketing' ? form.consentText : transactionalWording(session),
       at,
     })),
   );

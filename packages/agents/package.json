@@ -10,11 +10,11 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.65.0",
-    "zod": "^3.23.8",
-    "zod-to-json-schema": "^3.23.5",
-    "@monabright/shared": "*",
-    "@monabright/db": "*",
     "@monabright/blocks": "*",
-    "@monabright/knowledge": "*"
+    "@monabright/db": "*",
+    "@monabright/knowledge": "*",
+    "@monabright/shared": "*",
+    "zod": "^3.23.8",
+    "zod-to-json-schema": "^3.23.5"
   }
 }

@@ -207,7 +207,7 @@ export function Results({
                 confidence={confidence['business.website']}
                 onChange={set('website')}
                 placeholder="yoursite.com"
-                note={details.website ? undefined : 'Leave blank and a one page site gets built for you.'}
+                note={details.website ? undefined : 'Carriers open it before they approve texting. No website yet? You can add it later.'}
               />
             </div>
             <div className="grid2">
@@ -300,7 +300,7 @@ export function Results({
               <li key={`p${i}`}>
                 <span>
                   <strong>Pipeline</strong> {p.name}
-                  <span className="dim"> — {p.stages.join(' → ')}</span>
+                  <span className="dim"> — {(p.stages ?? []).join(' → ')}</span>
                 </span>
                 <button className="linkish" onClick={() => drop('pipelines', i)}>Remove</button>
               </li>

@@ -93,9 +93,139 @@ export async function withOrg<T>(orgId: string, fn: (db: OrgDb) => Promise<T>): 
  * database, which is the thing this module exists to prevent.
  */
 export async function allOrgIds(): Promise<string[]> {
-  const { data, error } = await serviceClient().from('orgs').select('id');
-  if (error) throw new Error(`listing orgs: ${error.message}`);
-  return (data ?? []).map((row) => String((row as { id: string }).id));
+  // A page at a time: the API answers with a thousand rows at most, and the
+  // thousand-and-first agent would never have had a follow-up sent.
+  const page = 1000;
+  const ids: string[] = [];
+  for (let from = 0; ; from += page) {
+    const { data, error } = await serviceClient()
+      .from('orgs')
+      .select('id')
+      .order('id', { ascending: true })
+      .range(from, from + page - 1);
+    if (error) throw new Error(`listing orgs: ${error.message}`);
+    ids.push(...(data ?? []).map((row) => String((row as { id: string }).id)));
+    if ((data ?? []).length < page) return ids;
+  }
+}
+
+/**
+ * Which org a Twilio Messaging Service belongs to. An id, or null.
+ *
+ * A text from a lead arrives at one webhook for the whole deployment, carrying
+ * the Messaging Service it came in on and nothing about whose it is. Like
+ * allOrgIds, this is a narrow unscoped read: one indexed column in, one id
+ * out, and everything after it goes through withOrg for that org alone.
+ */
+export async function orgForMessagingService(sid: string): Promise<string | null> {
+  if (!/^MG[0-9a-f]{32}$/.test(sid)) return null;
+  const { data, error } = await serviceClient()
+    .from('a2p_registrations')
+    .select('org_id')
+    .eq('messaging_service_sid', sid)
+    .neq('status', 'rejected')
+    .limit(1)
+    .maybeSingle();
+  if (error) throw new Error(`messaging service lookup: ${error.message}`);
+  return (data as { org_id?: string } | null)?.org_id ?? null;
+}
+
+/**
+ * Which org a Twilio sub-account belongs to. An id, or null.
+ *
+ * Each agent's registration lives in their own sub-account, and a webhook from
+ * it is signed with that sub-account's token. Before that token is read from
+ * Twilio, the account has to be one we made: this is that check. Same narrow
+ * shape as orgForMessagingService.
+ */
+export async function orgForTwilioAccount(sid: string): Promise<string | null> {
+  if (!/^AC[0-9a-f]{32}$/.test(sid)) return null;
+  const { data, error } = await serviceClient()
+    .from('a2p_registrations')
+    .select('org_id')
+    .eq('subaccount_sid', sid)
+    .neq('status', 'rejected')
+    .limit(1)
+    .maybeSingle();
+  if (error) throw new Error(`twilio account lookup: ${error.message}`);
+  return (data as { org_id?: string } | null)?.org_id ?? null;
+}
+
+/** One agent's texting, as the admin screen lists it. */
+export interface RegisteredAgent {
+  orgId: string;
+  name: string;
+  contactName: string | null;
+  /** The registration's status, the newest one when there have been several. */
+  status: string;
+  /** Why the last step towards the carriers failed on our side, until one goes through. */
+  stuck: string | null;
+  /** Present while Monabright AI has paused them. */
+  suspended: { reason: string; since: string } | null;
+}
+
+/**
+ * Every agent who has a texting registration, for the platform admin.
+ *
+ * Unscoped on purpose, like allOrgIds, and as narrow: who they are and where
+ * their texting stands. No contacts, no messages, no details of the business.
+ * The route that calls it lets nobody but a platform admin through.
+ */
+export async function registeredAgents(): Promise<RegisteredAgent[]> {
+  const sb = serviceClient();
+  const [registrations, suspensions] = await Promise.all([
+    sb
+      .from('a2p_registrations')
+      .select('org_id, status, blocked_on, created_at, orgs(name, legal_name, contact_name)')
+      .order('created_at', { ascending: false })
+      .limit(5000),
+    sb.from('texting_suspensions').select('org_id, reason, suspended_at').eq('active', true),
+  ]);
+  if (registrations.error) throw new Error(`listing registrations: ${registrations.error.message}`);
+  if (suspensions.error) throw new Error(`listing suspensions: ${suspensions.error.message}`);
+
+  const paused = new Map(
+    (suspensions.data as { org_id: string; reason: string; suspended_at: string }[]).map((s) => [
+      s.org_id,
+      { reason: s.reason, since: s.suspended_at },
+    ]),
+  );
+  const agents = new Map<string, RegisteredAgent>();
+  for (const row of registrations.data as unknown as {
+    org_id: string;
+    status: string;
+    blocked_on: string | null;
+    orgs: { name: string | null; legal_name: string | null; contact_name: string | null } | null;
+  }[]) {
+    // Newest first, so the first row seen for an org is the one that counts.
+    if (agents.has(row.org_id)) continue;
+    agents.set(row.org_id, {
+      orgId: row.org_id,
+      name: row.orgs?.legal_name || row.orgs?.name || 'Unnamed business',
+      contactName: row.orgs?.contact_name ?? null,
+      status: row.status,
+      // On a blocked one the column says what the agent still has to give.
+      stuck: row.status === 'blocked' || row.status === 'rejected' ? null : row.blocked_on,
+      suspended: paused.get(row.org_id) ?? null,
+    });
+  }
+  return [...agents.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/**
+ * Whose registration is waiting for Monabright AI, longest first. Ids only:
+ * what is in it is read through withOrg like anything else.
+ */
+export async function orgsWaitingForApproval(): Promise<string[]> {
+  const { data, error } = await serviceClient()
+    .from('a2p_registrations')
+    .select('org_id')
+    .eq('status', 'draft')
+    .not('ready_at', 'is', null)
+    .order('ready_at', { ascending: true })
+    .limit(200);
+  if (error) throw new Error(`listing registrations to approve: ${error.message}`);
+  return (data as { org_id: string }[]).map((r) => r.org_id);
 }
 
 /**
@@ -181,12 +311,57 @@ export class OrgDb {
     return (data ?? []) as T[];
   }
 
+  /**
+   * Every matching row, read a page at a time.
+   *
+   * selectMany stops at its limit without saying so, which is right for a
+   * table with a handful of rows and wrong for contacts: a holiday message to
+   * a book of 800 people reached 500 of them. Oldest first, so the order does
+   * not change between pages.
+   */
+  async selectAll<T>(table: string, match: Record<string, unknown>): Promise<T[]> {
+    const page = 500;
+    const rows: T[] = [];
+    for (let from = 0; ; from += page) {
+      const { data, error } = await this.sb
+        .from(table)
+        .select('*')
+        .match({ ...match, ...this.scope(table) })
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, from + page - 1);
+      if (error) throw new Error(`select ${table}: ${error.message}`);
+      rows.push(...((data ?? []) as T[]));
+      if ((data ?? []).length < page) return rows;
+    }
+  }
+
   async update(table: string, id: string, patch: Record<string, unknown>): Promise<void> {
     const { error } = await this.sb
       .from(table)
       .update(patch)
       .match({ id, ...this.scope(table) });
     if (error) throw new Error(`update ${table}: ${error.message}`);
+  }
+
+  /**
+   * Changes a row only while it is still as the caller read it, and says
+   * whether it did. For two things that may reach for the same row at once: the
+   * one that finds it changed does nothing.
+   */
+  async updateIf(
+    table: string,
+    id: string,
+    still: Record<string, unknown>,
+    patch: Record<string, unknown>,
+  ): Promise<boolean> {
+    const { data, error } = await this.sb
+      .from(table)
+      .update(patch)
+      .match({ ...still, id, ...this.scope(table) })
+      .select('id');
+    if (error) throw new Error(`update ${table}: ${error.message}`);
+    return (data ?? []).length > 0;
   }
 
   async deleteById(table: string, id: string): Promise<void> {

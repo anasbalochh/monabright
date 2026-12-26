@@ -1,5 +1,9 @@
 import {
+  advanceRegistration,
   messageProvider,
+  registrar,
+  registrationSubmitOn,
+  type RegistrationOutcome,
   sweepAppointments,
   sweepTriggers,
   tickOrg,
@@ -7,7 +11,7 @@ import {
   type SweepResult,
   type TickResult,
 } from '@monabright/messaging';
-import { allOrgIds } from '@monabright/db';
+import { allOrgIds, withOrg } from '@monabright/db';
 import { liveReady } from './coach-live.js';
 
 /**
@@ -120,7 +124,25 @@ export async function sweepOrgAppointments(orgId: string): Promise<AppointmentSu
 }
 
 /**
- * The same three jobs, for every org, from one scheduled call.
+ * Carrier registration, moved on by one step for one org.
+ *
+ * Hourly is plenty: carrier review takes days to weeks. Anything that costs
+ * money (brand, campaign, number) runs only when A2P_SUBMIT is "on"; checking
+ * on a submission already made always runs, and is free.
+ */
+export async function advanceOrgRegistration(
+  orgId: string,
+): Promise<RegistrationOutcome & { orgId?: string }> {
+  if (!orgId) return { ok: false, skipped: 'no orgId given' };
+  if (!liveReady().ok) return { ok: false, orgId, skipped: 'live mode is not configured' };
+  const result = await withOrg(orgId, (db) =>
+    advanceRegistration({ db, registrar: registrar(), submit: registrationSubmitOn() }),
+  );
+  return { ...result, orgId };
+}
+
+/**
+ * The same jobs, for every org, from one scheduled call.
  *
  * A hosted scheduler fires a URL. It cannot pass an org id, and it should not
  * have to know one — a deployment with forty clients would otherwise need
@@ -158,7 +180,7 @@ export interface EveryOrgSummary {
  */
 const DEFAULT_BUDGET_MS = 45_000;
 
-export type CronJob = 'sequences' | 'triggers' | 'appointments';
+export type CronJob = 'sequences' | 'triggers' | 'appointments' | 'registrations';
 
 /**
  * The seams, so the two behaviours that matter can be tested without a
@@ -187,7 +209,11 @@ export async function everyOrg(
 
   const clock = options.now ?? Date.now;
   const deadline = clock() + (options.budgetMs ?? DEFAULT_BUDGET_MS);
-  const orgIds = await (options.list ?? allOrgIds)();
+  const listed = await (options.list ?? allOrgIds)();
+  // Begins somewhere different each time. From the top every time, the orgs
+  // past the deadline would be the same ones, and they would never be reached.
+  const from = Math.floor(Math.random() * listed.length);
+  const orgIds = [...listed.slice(from), ...listed.slice(0, from)];
 
   for (const orgId of orgIds) {
     if (clock() >= deadline) {
@@ -202,7 +228,9 @@ export async function everyOrg(
           ? await runSequences(orgId)
           : job === 'triggers'
             ? await sweepOrgTriggers(orgId)
-            : await sweepOrgAppointments(orgId);
+            : job === 'registrations'
+              ? await advanceOrgRegistration(orgId)
+              : await sweepOrgAppointments(orgId);
 
       summary.ran += 1;
       // Added up rather than listed per org: a scheduler's log is read when
@@ -211,6 +239,8 @@ export async function everyOrg(
       for (const [key, value] of Object.entries(result)) {
         if (typeof value === 'number') summary.totals[key] = (summary.totals[key] ?? 0) + value;
       }
+      // Somebody in this org could not be handled. The rest of it was.
+      if ('failed' in result && result.failed) summary.ok = false;
     } catch (err) {
       summary.ok = false;
       summary.failed.push({ orgId, error: err instanceof Error ? err.message : String(err) });

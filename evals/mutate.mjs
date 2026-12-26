@@ -35,20 +35,20 @@ const MUTATIONS = [
   {
     name: 'consent is no longer required before a marketing text',
     file: 'packages/messaging/src/send.ts',
-    from: "    return refuse(db, msg, 'no_consent');",
+    from: "    return refuse(db, msg, 'no_consent', now);",
     to: '    void 0;',
   },
   {
     name: 'STOP no longer blocks a send',
     file: 'packages/messaging/src/send.ts',
-    from: "  if (await hasOptedOut(db, msg.contactId)) return refuse(db, msg, 'opted_out');",
-    to: "  if (false) return refuse(db, msg, 'opted_out');",
+    from: "  if (await hasOptedOut(db, msg.contactId)) return refuse(db, msg, 'opted_out', now);",
+    to: "  if (false) return refuse(db, msg, 'opted_out', now);",
   },
   {
     name: 'quiet hours no longer hold a text back',
     file: 'packages/messaging/src/send.ts',
-    from: "  if (inQuietHours(now, contact.timezone)) return refuse(db, msg, 'quiet_hours');",
-    to: "  if (false) return refuse(db, msg, 'quiet_hours');",
+    from: "  if (inQuietHours(now, contact.timezone)) return refuse(db, msg, 'quiet_hours', now);",
+    to: "  if (false) return refuse(db, msg, 'quiet_hours', now);",
   },
   {
     name: 'the daily cap counts messages instead of segments',
@@ -59,14 +59,14 @@ const MUTATIONS = [
   {
     name: 'the daily carrier cap stops applying',
     file: 'packages/messaging/src/send.ts',
-    from: '  if (cap) return refuse(db, msg, cap);',
-    to: '  if (false) return refuse(db, msg, cap);',
+    from: '  if (cap) return refuse(db, msg, cap, now);',
+    to: '  if (false) return refuse(db, msg, cap, now);',
   },
   {
     name: 'an unapproved campaign can send anyway',
     file: 'packages/messaging/src/send.ts',
-    from: "  if (org.campaign_status !== 'approved') return refuse(db, msg, 'campaign_not_approved');",
-    to: "  if (false) return refuse(db, msg, 'campaign_not_approved');",
+    from: "  if (org.campaign_status !== 'approved') return refuse(db, msg, 'campaign_not_approved', now);",
+    to: "  if (false) return refuse(db, msg, 'campaign_not_approved', now);",
   },
   {
     name: 'a text can be sent twice when the same key is reserved twice',
@@ -83,8 +83,50 @@ const MUTATIONS = [
   {
     name: 'an owner who replied STOP is alerted anyway',
     file: 'packages/messaging/src/send.ts',
-    from: "  if (settings.opted_out_at) return refuseAlert(db, alert, 'opted_out');",
-    to: "  if (false) return refuseAlert(db, alert, 'opted_out');",
+    from: "  if (settings.opted_out_at) return refuseAlert(db, alert, 'opted_out', now);",
+    to: "  if (false) return refuseAlert(db, alert, 'opted_out', now);",
+  },
+  {
+    name: 'a message that did not go keeps its key, so it can never be sent',
+    file: 'packages/messaging/src/send.ts',
+    from: "      ...(why ? { status: 'refused', refused_reason: why, idempotency_key: null } : {}),",
+    to: "      ...(why ? { status: 'refused', refused_reason: why } : {}),",
+  },
+  {
+    name: 'a message that may have gone is sent again',
+    file: 'packages/messaging/src/send.ts',
+    from: "      ...(why ? { status: 'refused', refused_reason: why, idempotency_key: null } : {}),",
+    to: "      status: 'refused', refused_reason: why ?? 'send_failed', idempotency_key: null,",
+  },
+  {
+    name: 'a STOP the carrier reports is not written down',
+    file: 'packages/messaging/src/send.ts',
+    from: "  if (result.status === 'refused' && result.reason === 'opted_out') {\n    await db.insert(",
+    to: "  if (false) {\n    await db.insert(",
+  },
+  {
+    name: 'a run sends one text and puts the rest off',
+    file: 'packages/messaging/src/send.ts',
+    from: "  if ((recent ?? 0) >= limits.perMinuteAtt) return 'rate_limited';",
+    to: "  if ((recent ?? 0) >= limits.perSecond) return 'rate_limited';",
+  },
+  {
+    name: 'a weekly or yearly send goes once and never again',
+    file: 'packages/messaging/src/triggers.ts',
+    from: '    run: (existing.run ?? 1) + 1,',
+    to: '    run: 1,',
+  },
+  {
+    name: 'a text from a lead is saved in a way the database refuses',
+    file: 'packages/messaging/src/inbound.ts',
+    from: '    segments: segmentCount(body),',
+    to: '    segments: 0,',
+  },
+  {
+    name: 'opening an unsubscribe link is enough, so a mail scanner does it',
+    file: 'packages/web/server/routes.ts',
+    from: "    if (method === 'GET') {\n      return page(",
+    to: "    if (false) {\n      return page(",
   },
 
   // ------------------------------------------------------------- the sweeps
@@ -97,14 +139,14 @@ const MUTATIONS = [
   {
     name: 'a recurring send ignores its group and goes to everybody',
     file: 'packages/messaging/src/triggers.ts',
-    from: '  const contactIds = trigger.segment_id\n    ? await contactsInSegment(db, trigger.segment_id)\n    : (await db.selectMany<{ id: string }>(\'contacts\', {})).map((c) => c.id);',
-    to: "  const contactIds = (await db.selectMany<{ id: string }>('contacts', {})).map((c) => c.id);",
+    from: '  const contactIds = trigger.segment_id\n    ? await contactsInSegment(db, trigger.segment_id)\n    : (await db.selectAll<{ id: string }>(\'contacts\', {})).map((c) => c.id);',
+    to: "  const contactIds = (await db.selectAll<{ id: string }>('contacts', {})).map((c) => c.id);",
   },
   {
     name: 'a deleted group falls back to everybody',
     file: 'packages/messaging/src/triggers.ts',
     from: '  if (!segment) return [];',
-    to: "  if (!segment) return (await db.selectMany<{ id: string }>('contacts', {})).map((c) => c.id);",
+    to: "  if (!segment) return (await db.selectAll<{ id: string }>('contacts', {})).map((c) => c.id);",
   },
   {
     name: 'a yearly send is keyed by the date, which never repeats',
@@ -228,8 +270,8 @@ const MUTATIONS = [
   {
     name: 'a build no longer rolls back when a step fails',
     file: 'packages/blocks/src/executor.ts',
-    from: '      await db.deleteById(effect.entity, effect.entityId);',
-    to: '      void effect;',
+    from: '      else await db.deleteById(effect.entity, effect.entityId);',
+    to: '      else void effect;',
   },
   {
     name: 'a segment naming an undefined field is built anyway',

@@ -1,4 +1,5 @@
 import { withOrg, type OrgDb } from '@monabright/db';
+import { eachOne } from './each.js';
 import { resolveSegment, type SegmentFilters } from './segments.js';
 
 /**
@@ -28,6 +29,8 @@ export interface SweepResult {
   alreadyFired: number;
   /** Due, but the contact is already working through that sequence. */
   busy: number;
+  /** Triggers or people this run could not handle. Still owed, so tried again next time. */
+  failed: number;
 }
 
 interface TriggerRow {
@@ -87,6 +90,7 @@ interface DueRow {
 interface EnrollmentRow {
   id: string;
   status: string;
+  run?: number;
 }
 
 /**
@@ -109,13 +113,14 @@ export async function sweepTriggers(
 /** The body, against an already-scoped handle. Separated so it can be tested. */
 export async function sweepWith(db: OrgDb, now: Date): Promise<SweepResult> {
   const triggers = await db.selectMany<TriggerRow>('triggers', { active: true });
-  const result: SweepResult = { triggers: triggers.length, enrolled: 0, alreadyFired: 0, busy: 0 };
+  const result: SweepResult = { triggers: triggers.length, enrolled: 0, alreadyFired: 0, busy: 0, failed: 0 };
 
-  for (const trigger of triggers) {
+  let people = 0;
+  const broken = await eachOne(triggers, (t) => `trigger ${t.id}`, async (trigger) => {
     // A stage trigger fires on an event, not on a date. It is handled where
     // the stage actually changes, and skipping it here is what stops a sweep
     // re-firing every no-show recovery once a day forever.
-    if (trigger.kind === 'stage_change') continue;
+    if (trigger.kind === 'stage_change') return;
 
     const due =
       trigger.kind === 'recurring_yearly' || trigger.kind === 'recurring_weekly'
@@ -127,23 +132,30 @@ export async function sweepWith(db: OrgDb, now: Date): Promise<SweepResult> {
             p_now: now.toISOString(),
           });
 
-    for (const row of Array.isArray(due) ? due : []) {
+    people += await eachOne(Array.isArray(due) ? due : [], (r) => `trigger ${trigger.id} for ${r.contact_id}`, async (row) => {
       // Claim the occurrence BEFORE enrolling, for the same reason the sender
       // reserves an idempotency key before dispatch: if this insert is the one
       // that loses, nothing should have happened yet.
       const claimed = await claim(db, trigger.id, row);
       if (!claimed) {
         result.alreadyFired += 1;
-        continue;
+        return;
       }
 
-      const outcome = await startSequence(db, trigger.sequence_id, row.contact_id, now);
-      if (outcome === 'enrolled') result.enrolled += 1;
-      else result.busy += 1;
-    }
-  }
+      try {
+        const outcome = await startSequence(db, trigger.sequence_id, row.contact_id, now);
+        if (outcome === 'enrolled') result.enrolled += 1;
+        else result.busy += 1;
+      } catch (err) {
+        // Given back, so the next sweep starts it. Kept, a yearly send that
+        // failed once would be marked as done until next year.
+        await db.deleteById('trigger_fires', claimed);
+        throw err;
+      }
+    });
+  });
 
-  return result;
+  return { ...result, failed: broken + people };
 }
 
 /**
@@ -185,7 +197,7 @@ async function recurringDue(db: OrgDb, trigger: TriggerRow, now: Date): Promise<
 
   const contactIds = trigger.segment_id
     ? await contactsInSegment(db, trigger.segment_id)
-    : (await db.selectMany<{ id: string }>('contacts', {})).map((c) => c.id);
+    : (await db.selectAll<{ id: string }>('contacts', {})).map((c) => c.id);
 
   return contactIds.map((contact_id) => ({ contact_id, occurrence }));
 }
@@ -201,16 +213,16 @@ async function contactsInSegment(db: OrgDb, segmentId: string): Promise<string[]
 }
 
 /** True when this firing is ours. False when the occurrence was already taken. */
-async function claim(db: OrgDb, triggerId: string, row: DueRow): Promise<boolean> {
+async function claim(db: OrgDb, triggerId: string, row: DueRow): Promise<string | null> {
   try {
-    await db.insert('trigger_fires', {
+    const fire = await db.insert('trigger_fires', {
       trigger_id: triggerId,
       contact_id: row.contact_id,
       occurrence: row.occurrence,
     });
-    return true;
+    return fire.id;
   } catch (err) {
-    if (isUniqueViolation(err)) return false;
+    if (isUniqueViolation(err)) return null;
     throw err;
   }
 }
@@ -228,12 +240,15 @@ async function claim(db: OrgDb, triggerId: string, row: DueRow): Promise<boolean
  * sequence from somewhere else entirely, and resetting them to step zero would
  * re-send messages they received last week. The trigger is due, the contact is
  * busy, and waiting is the answer that cannot annoy anybody.
+ *
+ * A restart counts the run, which is what makes this year's message a
+ * different message from last year's to the send gate.
  */
-async function startSequence(
+export async function startSequence(
   db: OrgDb,
   sequenceId: string,
   contactId: string,
-  now: Date,
+  now: Date = new Date(),
 ): Promise<'enrolled' | 'busy'> {
   const existing = await db.selectOne<EnrollmentRow>('enrollments', {
     sequence_id: sequenceId,
@@ -257,6 +272,7 @@ async function startSequence(
     step_index: 0,
     next_run_at: now.toISOString(),
     status: 'active',
+    run: (existing.run ?? 1) + 1,
   });
   return 'enrolled';
 }

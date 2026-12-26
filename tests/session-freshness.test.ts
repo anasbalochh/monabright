@@ -19,9 +19,10 @@ vi.mock('@monabright/db', async (importOriginal) => {
   const real = await importOriginal<typeof import('@monabright/db')>();
   return {
     ...real,
-    readSession: async (id: string) => table.get(id) ?? null,
+    readSession: async (id: string) => structuredClone(table.get(id) ?? null),
     writeSession: async (row: { id: string; orgId: string; mode: 'live'; data: Record<string, unknown>; expiresAt: Date }) => {
-      table.set(row.id, row);
+      // A copy, as a database keeps: what is said later is not in it until saved.
+      table.set(row.id, { ...row, data: structuredClone(row.data) });
     },
   };
 });
@@ -67,5 +68,48 @@ describe('a session in use does not expire under the owner', () => {
     s.createdAt = Date.now() - 2 * 60 * 60 * 1000; // started two hours ago
     await persist(s.id);
     expect(table.get(s.id)!.expiresAt.getTime()).toBeGreaterThan(Date.now() + 50 * 60 * 1000);
+  });
+});
+
+describe('a request that changed nothing does not write the conversation back', () => {
+  it('reading it again is not a write; changing it is', async () => {
+    process.env.SUPABASE_URL = 'http://db.test';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'test';
+    const { createSession, getSession, persist } = await import('../packages/web/server/sessions.js');
+    const s = createSession('live', 'text');
+    await persist(s.id);
+    const first = table.get(s.id)!;
+
+    await getSession(s.id);
+    await persist(s.id);
+    expect(table.get(s.id)).toBe(first);
+
+    (await getSession(s.id))!.history.push({ role: 'user', content: 'Hello', at: 1 });
+    await persist(s.id);
+    expect(table.get(s.id)).not.toBe(first);
+    expect(table.get(s.id)!.data.history).toHaveLength(1);
+  });
+
+  it('a turn sent through the server is saved, so the next one carries on from it', async () => {
+    process.env.SUPABASE_URL = 'http://db.test';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'test';
+    const { createSession, persist } = await import('../packages/web/server/sessions.js');
+    const { handle } = await import('../packages/web/server/routes.js');
+    const s = createSession('demo', 'text');
+    await persist(s.id);
+    await handle('POST', `/api/sessions/${s.id}/turn`, { message: 'My name is Anas.' });
+    expect(JSON.stringify(table.get(s.id)!.data.history)).toContain('My name is Anas.');
+  });
+
+  it('asking for speech never writes it, so it cannot undo a turn sent meanwhile', async () => {
+    process.env.SUPABASE_URL = 'http://db.test';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'test';
+    const { createSession, persist } = await import('../packages/web/server/sessions.js');
+    const { handle } = await import('../packages/web/server/routes.js');
+    const s = createSession('live', 'text');
+    await persist(s.id);
+    const before = table.get(s.id)!;
+    await handle('POST', `/api/sessions/${s.id}/speak`, { text: 'Hi.' });
+    expect(table.get(s.id)).toBe(before);
   });
 });

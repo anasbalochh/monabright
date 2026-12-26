@@ -12,12 +12,15 @@ export function Drawer({
   open,
   title,
   subtitle,
+  wide,
   onClose,
   children,
 }: {
   open: boolean;
   title: string;
   subtitle?: string;
+  /** For something to read rather than a form to fill in. */
+  wide?: boolean;
   onClose(): void;
   children: ReactNode;
 }) {
@@ -32,7 +35,7 @@ export function Drawer({
   return (
     <div className="drawer-wrap" onMouseDown={onClose}>
       <aside
-        className="drawer"
+        className={wide ? 'drawer wide' : 'drawer'}
         role="dialog"
         aria-modal="true"
         aria-label={title}

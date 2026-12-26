@@ -289,10 +289,10 @@ export async function appointmentsFor(orgId: string): Promise<Appointment[]> {
 
 export async function appointmentsWith(db: OrgDb): Promise<Appointment[]> {
   {
-    const rows = await db.selectMany<AppointmentRow>('appointments', {});
+    const rows = await db.selectAll<AppointmentRow>('appointments', {});
     if (!rows.length) return [];
 
-    const contacts = await db.selectMany<{ id: string; first_name: string | null; last_name: string | null }>(
+    const contacts = await db.selectAll<{ id: string; first_name: string | null; last_name: string | null }>(
       'contacts',
       {},
     );
@@ -300,7 +300,7 @@ export async function appointmentsWith(db: OrgDb): Promise<Appointment[]> {
       contacts.map((c) => [c.id, [c.first_name, c.last_name].filter(Boolean).join(' ') || 'Unnamed']),
     );
 
-    const reminders = await db.selectMany<ReminderRow>('appointment_reminders', {});
+    const reminders = await db.selectAll<ReminderRow>('appointment_reminders', {});
     const byAppointment = new Map<string, ReminderRow[]>();
     for (const r of reminders) {
       byAppointment.set(r.appointment_id, [...(byAppointment.get(r.appointment_id) ?? []), r]);

@@ -126,21 +126,23 @@ Answer in these words; the point is to see Sage handle a real person, not a scri
 | M-01 | A lead with email consent, wait one minute | First email step recorded; body says "Hi <first name>", never "{first_name}" |
 | M-02 | A lead with no consent | Follow-up refused with `no_consent`; nothing sent |
 | M-03 | A lead with text consent, no carrier | Text refused with `campaign_not_approved`, retried later |
-| M-04 | Email provider not configured | Email recorded as `simulated` |
+| M-04 | Email provider not configured | Email recorded as `simulated`; with Twilio connected and no Resend key it waits as `send_failed` and is tried hourly, never handed to the text carrier |
 | M-05 | Email provider configured (Resend) | ⏸ needs `RESEND_API_KEY` + `EMAIL_DOMAIN`; then status `sent`, From = owner's name, Reply-To = owner's address, footer has address + unsubscribe |
-| M-06 | Unsubscribe link | Records an opt-out; no further messages of any kind |
+| M-06 | Unsubscribe link | Opens a page with one button and changes nothing until it is pressed; pressing it records an opt-out and no further messages of any kind |
+| M-07 | The carrier or Resend refuses a message | A bad number or address ends that follow-up; anything temporary is tried again in an hour; other leads in the same run are not held up (`tests/delivery-failures.test.ts`) |
+| M-08 | A weekly or yearly send comes round again | Goes every time, to every contact, not only the first time or the first 500 |
+| M-09 | The same lead fills the form again, number typed differently | One contact, one follow-up, and an earlier STOP still holds (`tests/returning-lead.test.ts`) |
 
 ## 7. Out of scope for this phase (Phase 2)
 
 | Item | Why it waits |
 |---|---|
-| WFG back-office extraction (scripted browser + AI fallback + page map) | Needs a WFG test account or exported pages, and a decision on stored session vs credentials |
-| A2P 10DLC submission to carriers | Needs a Twilio account and the brand decision (one Monabright brand or one per client) |
+| A2P 10DLC submission to carriers | One registration per agent, built. Needs `TWILIO_PRIMARY_PROFILE_SID`, `A2P_SUBMIT=on` and the hourly job |
 | Live text messages | Same — Twilio |
 | Voice calls through Vapi (Deepgram + ElevenLabs) | Needs Vapi keys; browser voice works today |
 | Email from the client's own domain (Option 2) | Settings screen to be built once a client chooses it |
 | Gmail / Outlook sending | Google security review |
-| Other industries | The module boundary is in place; a second vertical is its own module |
+| Other industries | Not planned. Life insurance only (decided 2026-12-18) |
 
 ---
 
@@ -190,7 +192,7 @@ Personas: **P2** Marcus Hill (team leader) end to end; **P3** Priya Shah (email 
 | A-02 | ⏸ | Password entry is the owner's to do; the run used an account already signed in |
 | A-03 | ✅ | Open my CRM shown when signed in; an expired CRM session reopens itself |
 | A-04 | ✅ | Automated (`tests/accounts.test.ts`) |
-| C-01 | ✅ | Greeting in 3 s; Sage (figure of light) idle, "Your turn", 18-item checklist |
+| C-01 | ✅ | Greeting in 3 s; Sage (portrait) idle, "Your turn", 18-item checklist |
 | C-02 | ✅ | Message moves right at once, box clears, dots, Sage switches to *thinking* |
 | C-03 | ✅ | "Two businesses: your own book and the override on what your six write" |
 | C-04 | ✅ | Team questions: CE, chargebacks, who is active |

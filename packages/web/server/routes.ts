@@ -1,6 +1,7 @@
 import {
   Diagnosis,
   PainPoint,
+  claimedTier,
   Requested,
   fieldsNeedingConfirmation,
   remedyLines,
@@ -10,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 import {
   createSession,
   getSession,
+  peekSession,
   persist,
   type Board,
   type Lead,
@@ -19,7 +21,10 @@ import { GREETING, scriptedTurn } from './coach-scripted.js';
 import { demoApply, planWithPreview } from './demo-build.js';
 import { liveApply, livePlan, liveReady, liveTurn, registrationHold, syncLiveOrg } from './coach-live.js';
 import { readiness } from './ready.js';
+import { summaryProblems } from './summary-problems.js';
 import { ModelUnavailable, SpendCapReached } from '@monabright/agents';
+import { MAX_CHARS_PER_REQUEST, SpeechLimit, isSpoken, speak, speakNow, ttsReady, warmUp } from './tts.js';
+import { forSpeech, remoteChunks, speechPieces } from '../src/speech-text.js';
 import { describePlan } from '@monabright/blocks';
 import { placeCall, voiceCompletion, voiceReady, voiceWebhook } from './voice.js';
 import { endWebCall, grantWebCall, voiceWebReady, webCompletion, webWebhook } from './voice-web.js';
@@ -33,11 +38,24 @@ import {
   sweepOrgAppointments,
   sweepOrgTriggers,
 } from './runner-endpoint.js';
+import { agentsList, decide, setSuspended } from './admin.js';
+import {
+  ACCOUNT_TERMS,
+  askAboutTexting,
+  NOT_SET_UP,
+  resendTextingCode,
+  saveTextingDetails,
+  sendTexting,
+  startTexting,
+  textingStatusFor,
+} from './texting.js';
 import {
   addLead,
   boardFor,
   contactForLead,
   dashboardFor,
+  alertSettingsFor,
+  saveAlertSettings,
   moveLead,
   recordSnapshot,
   saveTeamMember,
@@ -45,13 +63,28 @@ import {
   scheduleFor,
   teamFor,
 } from './crm.js';
+import { overviewFor, pauseFollowUp } from './automations.js';
+import { changeLead, leadDetail, sendFirst, timeFrom, type LeadChange } from './lead.js';
+import { carryLeads, olderLeads, startWaitingLeads, waitingIds, waitingLeads } from './older-leads.js';
 import {
   appointmentsFor,
   bookAppointment,
   markAppointment,
   rescheduleAppointment,
 } from './appointments.js';
-import { authReady, bearer, identify, refresh, requires, signIn, signUp } from './auth.js';
+import {
+  authReady,
+  LoginUnavailable,
+  bearer,
+  identify,
+  refresh,
+  requestPasswordReset,
+  requires,
+  RESET_SENT,
+  resetPassword,
+  signIn,
+  signUp,
+} from './auth.js';
 
 /**
  * The API.
@@ -66,15 +99,17 @@ export interface Reply {
   body?: unknown;
   /** Raw body. Used by the voice channel, which must answer with SSE. */
   text?: string;
-  /** A body written as it is produced. Browser voice only — see voice-web.ts. */
-  stream?(write: (chunk: string) => void): Promise<void>;
+  /** A body written as it is produced: browser voice (voice-web.ts) and Sage's audio. */
+  stream?(write: (chunk: string | Uint8Array) => void): Promise<void>;
+  /** Binary body: Sage's spoken audio. */
+  bytes?: Uint8Array;
   headers?: Record<string, string>;
 }
 
 /**
  * The failures that are not bugs, as something a person can read.
  *
- * Two kinds reach here, and both used to arrive on the screen as whatever the
+ * Three kinds reach here, and they used to arrive on the screen as whatever the
  * code that raised them happened to say:
  *
  *   ModelUnavailable — the provider refused: out of allowance, a bad key, busy.
@@ -85,6 +120,9 @@ export interface Reply {
  *   is an instruction to whoever runs the deployment. The person talking to
  *   Sage gets the part that is theirs — it is paused, and when it comes back.
  *
+ *   LoginUnavailable — Supabase Auth did not answer. Not the same as a wrong
+ *   password or a login that is over, and never answered as one.
+ *
  * Anything else returns null and is rethrown as itself, because softening an
  * unrecognised error into "try again later" is how a real defect goes
  * unreported for a week.
@@ -92,6 +130,12 @@ export interface Reply {
 export function failureReply(err: unknown): Reply | null {
   if (err instanceof ModelUnavailable) {
     return { status: err.status, body: { error: err.userMessage, reason: err.reason } };
+  }
+  if (err instanceof LoginUnavailable) {
+    return {
+      status: 503,
+      body: { error: 'Your login could not be checked just now. Try again in a minute.', reason: 'login_unavailable' },
+    };
   }
   if (err instanceof SpendCapReached) {
     return {
@@ -105,8 +149,55 @@ export function failureReply(err: unknown): Reply | null {
   return null;
 }
 
+/**
+ * The answer to an error nobody planned for, for both servers.
+ *
+ * Its own words are for the log. They went to the page, where an agent read
+ * the name of a database table and could do nothing with it. A scheduled job
+ * keeps them: its answer is read by us and is where they are looked for.
+ */
+export function unexpectedReply(method: string | undefined, path: string, err: unknown): Reply {
+  const message = err instanceof Error ? err.message : String(err);
+  console.error(`${method} ${path} failed:`, message);
+  const plain = 'Something went wrong on our side. Try again in a minute.';
+  if (/^\/[fu]\//.test(path)) {
+    // Opened by a lead, from a link: a form, a policy, or an unsubscribe.
+    return {
+      status: 500,
+      text:
+        '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Try again</title>' +
+        `<body style="font-family:system-ui;max-width:32em;margin:15vh auto;padding:0 16px;line-height:1.5"><p>${plain}</p></body></html>`,
+    };
+  }
+  return bad(path.startsWith('/api/internal/') ? message : plain, 500);
+}
 
 const ok = (body: unknown): Reply => ({ status: 200, body });
+
+/**
+ * Whether this conversation may spend money on a voice: one that belongs to an
+ * account, wherever there are accounts. A demo conversation is open to anybody
+ * who finds the address, and it could have had any text read aloud on our
+ * bill. It keeps the browser's own voice, which is free.
+ */
+const paidVoiceFor = (session: Session): boolean => !authReady().ok || Boolean(session.owner);
+
+/**
+ * The conversation, with the first words of Sage's newest reply already as
+ * audio. The page would otherwise ask for them only once the reply arrived —
+ * one more trip to the server before she says anything. The text is the
+ * page's own first chunk, so the page knows it is the audio for it.
+ */
+async function withVoice(session: Session): Promise<Reply> {
+  const body = view(session) as Record<string, unknown>;
+  const last = session.history[session.history.length - 1];
+  if (!ttsReady() || !paidVoiceFor(session) || last?.role !== 'assistant') return ok(body);
+  const chunks = remoteChunks(speechPieces(forSpeech(last.content)));
+  const text = chunks[0];
+  const audio = text ? await speakNow(session.id, text, { next: chunks[1] }) : undefined;
+  if (text && audio) body.voice = { text, audio: Buffer.from(audio).toString('base64') };
+  return ok(body);
+}
 const bad = (message: string, status = 400): Reply => ({ status, body: { error: message } });
 
 /**
@@ -138,7 +229,12 @@ export async function handle(
     reply = known;
   }
 
-  const named = /^\/api\/sessions\/([0-9a-f-]{36})/.exec(path);
+  /**
+   * Speech is not written back: it changes nothing in the conversation, and
+   * a write from audio fetched while the owner sent their next message
+   * could put back the copy from before that message.
+   */
+  const named = /^\/api\/sessions\/([0-9a-f-]{36})(?!\/speak$)/.exec(path);
   if (named) await persist(named[1]!);
 
   // A session created by this request is named in what goes back, not in the
@@ -155,8 +251,22 @@ export async function handle(
   return reply;
 }
 
+/** Where a request came from, for a record of something agreed to. */
+const origin = (headers: Record<string, unknown>) => ({
+  ip: typeof headers['x-forwarded-for'] === 'string' ? headers['x-forwarded-for'].split(',')[0]!.trim() : undefined,
+  userAgent: typeof headers['user-agent'] === 'string' ? headers['user-agent'] : undefined,
+});
+
+/** The automations, and the new leads no follow-up has started for. */
+async function scheduleReply(orgId: string) {
+  const [view, waiting] = await Promise.all([scheduleFor(orgId), waitingLeads(orgId)]);
+  return { ...view, waiting };
+}
+
 /** The CRM's own actions: these never belong to a conversation that can end. */
-const CRM_ACTIONS = new Set(['/leads', '/move', '/appointments', '/book', '/mark', '/reschedule', '/schedule', '/team', '/dashboard', '/snapshot', '/target']);
+/** What changes the CRM or can write to somebody in it. `/lead` checks for itself, since reading one is a post too. */
+const WORKS_LEADS = new Set(['/leads', '/move', '/appointments', '/reschedule', '/mark', '/team', '/target', '/snapshot']);
+const CRM_ACTIONS = new Set(['/overview', '/alerts', '/texting', '/texting-help', '/leads', '/lead', '/move', '/appointments', '/book', '/mark', '/reschedule', '/schedule', '/team', '/dashboard', '/snapshot', '/target']);
 
 async function route(
   method: string,
@@ -179,6 +289,15 @@ async function route(
     return ok(await readiness());
   }
 
+  /**
+   * Asked for when the page opens, so the server and its connection to
+   * ElevenLabs are ready before Sage says her first word.
+   */
+  if (path === '/api/warm' && method === 'GET') {
+    await warmUp();
+    return ok({ ok: true });
+  }
+
   if (path === '/api/health' && method === 'GET') {
     const live = liveReady();
     const voice = voiceReady();
@@ -194,6 +313,11 @@ async function route(
       vapiWebMissingEnv: voiceWebReady().missing,
       authAvailable: authReady().ok,
       authMissingEnv: authReady().missing,
+      // Sage's natural voice; without it the page uses the browser's.
+      ttsAvailable: ttsReady(),
+      // What creating an account agrees to, worded here so the page and the
+      // record of it cannot differ.
+      terms: ACCOUNT_TERMS,
     });
   }
 
@@ -203,6 +327,7 @@ async function route(
       String(body?.email ?? '').trim(),
       String(body?.password ?? ''),
       String(body?.businessName ?? ''),
+      { agreed: body?.agreed === true, ...origin(headers) },
     );
     return result.ok ? ok(result) : bad(result.error ?? 'Could not sign up.');
   }
@@ -211,6 +336,16 @@ async function route(
     const result = await signIn(String(body?.email ?? '').trim(), String(body?.password ?? ''));
     // 401, not 400: the credentials were understood and rejected.
     return result.ok ? ok(result) : { status: 401, body: { error: result.error } };
+  }
+
+  if (path === '/api/auth/forgot' && method === 'POST') {
+    const result = await requestPasswordReset(String(body?.email ?? ''));
+    return result.ok ? ok({ ok: true, message: RESET_SENT }) : bad(result.error ?? 'Could not send the email.');
+  }
+
+  if (path === '/api/auth/reset' && method === 'POST') {
+    const result = await resetPassword(String(body?.token ?? ''), String(body?.password ?? ''));
+    return result.ok ? ok(result) : bad(result.error ?? 'Could not set the new password.');
   }
 
   if (path === '/api/auth/me' && method === 'GET') {
@@ -225,6 +360,43 @@ async function route(
   if (path === '/api/auth/refresh' && method === 'POST') {
     const result = await refresh(String(body?.refreshToken ?? ''));
     return result.ok ? ok(result) : { status: 401, body: { error: result.error } };
+  }
+
+  /**
+   * Approving a registration, and pausing one agent's texting. Monabright AI's
+   * own staff only: an agent's own role, owner included, opens none of this.
+   */
+  const admin = /^\/api\/admin\/agents(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/(suspend|resume|approve|return))?$/.exec(path);
+  if (admin) {
+    const identity = await identify(bearer(headers));
+    if (!identity) return { status: 401, body: { error: 'Sign in to continue.' } };
+    if (!identity.platformAdmin) return { status: 403, body: { error: 'This page is for Monabright AI staff.' } };
+
+    const [, orgId, act] = admin;
+    if (!orgId && method === 'GET') return ok(await agentsList());
+    if (orgId && method === 'POST') {
+      const reason = String(body?.reason ?? '').trim().slice(0, 300);
+      if ((act === 'suspend' || act === 'return') && !reason) {
+        return bad('Say why, in a few words. The agent sees it.');
+      }
+      if (act === 'approve' || act === 'return') {
+        const fingerprint = String(body?.fingerprint ?? '');
+        const done = await decide(
+          orgId,
+          act === 'approve' ? { approve: true, fingerprint } : { approve: false, note: reason, fingerprint },
+          identity.userId,
+        );
+        return done.ok ? ok(await agentsList()) : bad(done.error, 409);
+      }
+      const found = await setSuspended(
+        orgId,
+        act === 'suspend' ? { suspended: true, reason } : { suspended: false },
+        identity.userId,
+      );
+      if (!found) return bad('No agent with that id has a texting registration.', 404);
+      return ok(await agentsList());
+    }
+    return bad('Not something this page does.', 405);
   }
 
   /**
@@ -255,18 +427,23 @@ async function route(
     const allowed = await requires(headers, 'read');
     if (!allowed.ok) return { status: allowed.status, body: { error: allowed.error } };
 
+    const session = createSession('live', 'text');
+    // All three at once: they do not depend on each other, and one after
+    // another they were most of the wait between logging in and the CRM.
+    const [board, , formKey] = await Promise.all([
+      boardFor(allowed.identity.orgId),
+      // Whose CRM it is, for the sidebar: the business and owner the account holds.
+      seedDraft(allowed.identity.orgId, allowed.identity.userId, session.draft).catch(() => {}),
+      latestFormKey(allowed.identity.orgId).catch(() => null),
+    ]);
     // Nothing built yet is an ordinary state for a new account, not an error.
-    const board = await boardFor(allowed.identity.orgId);
     if (!board) return ok({ built: false });
 
-    const session = createSession('live', 'text');
     session.orgId = allowed.identity.orgId;
     session.owner = allowed.identity.userId;
     session.stage = 'built';
     session.board = board;
-    // Whose CRM it is, for the sidebar: the business and owner the account holds.
-    await seedDraft(allowed.identity.orgId, allowed.identity.userId, session.draft).catch(() => {});
-    session.formKey = (await latestFormKey(session.orgId).catch(() => null)) ?? undefined;
+    session.formKey = formKey ?? undefined;
     return ok(view(session));
   }
 
@@ -293,7 +470,7 @@ async function route(
    * Vercel attaches from CRON_SECRET, and the x-internal-secret the other
    * endpoints use, so the same URL can be poked by hand with curl.
    */
-  const cronJob = /^\/api\/internal\/cron\/(sequences|triggers|appointments)$/.exec(path);
+  const cronJob = /^\/api\/internal\/cron\/(sequences|triggers|appointments|registrations)$/.exec(path);
   if (cronJob && (method === 'GET' || method === 'POST')) {
     const cronSecret = process.env.CRON_SECRET;
     const internal = process.env.INTERNAL_SECRET;
@@ -310,7 +487,7 @@ async function route(
       return { status: 401, body: { error: 'Bad or missing cron credentials' } };
     }
 
-    return ok(await everyOrg(cronJob[1] as 'sequences' | 'triggers' | 'appointments'));
+    return ok(await everyOrg(cronJob[1] as 'sequences' | 'triggers' | 'appointments' | 'registrations'));
   }
 
   if (path === '/api/internal/run-sequences' && method === 'POST') {
@@ -384,29 +561,40 @@ async function route(
    *
    * Recorded as an inbound STOP, which is what the send gate already reads as
    * an opt-out on every channel — so an unsubscribe cannot be honoured on one
-   * path and missed on another. GET for the link a person clicks; POST for the
-   * one-click request an inbox provider makes on their behalf.
+   * path and missed on another.
+   *
+   * GET shows a page with one button; POST is that button, and the one-click
+   * request an inbox provider makes on their behalf. Opening the page changes
+   * nothing, because mail scanners open every link in an email before its
+   * reader does, and each one ended a lead's texts as well as their email.
    */
   const unsub = /^\/u\/([A-Za-z0-9._-]{20,200})$/.exec(path);
   if (unsub && (method === 'GET' || method === 'POST')) {
     const { readUnsubscribeToken, unsubscribeSecret } = await import('@monabright/messaging');
     const who = readUnsubscribeToken(unsub[1]!, unsubscribeSecret());
     if (!who) return html('That unsubscribe link is not valid.', 400);
+    const page = (title: string, inside: string) =>
+      html(
+        `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${title}</title>` +
+          `<body style="font-family:system-ui;max-width:32em;margin:15vh auto;padding:0 16px;line-height:1.5">${inside}</body></html>`,
+      );
+    if (method === 'GET') {
+      return page(
+        'Unsubscribe',
+        '<h1 style="font-size:22px">Stop these messages?</h1>' +
+          '<p>You will not get any more emails or texts from this sender.</p>' +
+          '<form method="post"><button style="font:inherit;font-weight:600;padding:10px 20px;border:0;border-radius:8px;background:#14532d;color:#fff;cursor:pointer">Unsubscribe</button></form>',
+      );
+    }
     const { withOrg } = await import('@monabright/db');
-    await withOrg(who.orgId, (db) =>
-      db.insert('messages', {
-        contact_id: who.contactId,
-        channel: 'email',
-        direction: 'in',
-        body: 'STOP (unsubscribed by email link)',
-        status: 'received',
-        segments: 0,
-      }),
-    );
-    return html(
-      '<!doctype html><meta name="viewport" content="width=device-width"><title>Unsubscribed</title>' +
-        '<body style="font-family:system-ui;max-width:32em;margin:15vh auto;padding:0 16px;line-height:1.5">' +
-        '<h1 style="font-size:22px">You are unsubscribed.</h1><p>You will not get any more of these messages.</p></body>',
+    await withOrg(who.orgId, async (db) => {
+      const said = { contact_id: who.contactId, channel: 'email', direction: 'in', body: 'STOP (unsubscribed by email link)' };
+      if (await db.selectOne('messages', said)) return;
+      await db.insert('messages', { ...said, status: 'received', segments: 0 });
+    });
+    return page(
+      'Unsubscribed',
+      '<h1 style="font-size:22px">You are unsubscribed.</h1><p>You will not get any more of these messages.</p>',
     );
   }
 
@@ -443,10 +631,7 @@ async function route(
 
   const formPost = /^\/api\/f\/([a-z0-9]{4,32})$/.exec(path);
   if (formPost && method === 'POST') {
-    const meta = {
-      ip: typeof headers['x-forwarded-for'] === 'string' ? headers['x-forwarded-for'].split(',')[0]!.trim() : undefined,
-      userAgent: typeof headers['user-agent'] === 'string' ? headers['user-agent'] : undefined,
-    };
+    const meta = origin(headers);
 
     // A published form takes its submissions straight to the database. The
     // session path below is demo mode, which has none.
@@ -468,6 +653,17 @@ async function route(
    * as a typed one. These routes carry their own shared-secret check inside
    * voice.js rather than relying on being unreachable.
    */
+  // ------------------------------------------------------------- twilio
+  // Signed by Twilio, checked in twilio-webhook.ts before anything is read.
+  if (path === '/api/twilio/sms' && method === 'POST') {
+    const { inboundSms } = await import('./twilio-webhook.js');
+    return inboundSms(path, body, headers);
+  }
+  if (path === '/api/twilio/status' && method === 'POST') {
+    const { deliveryStatus } = await import('./twilio-webhook.js');
+    return deliveryStatus(path, body, headers);
+  }
+
   if (path === '/api/voice/chat/completions' && method === 'POST') {
     return voiceCompletion(body, headers);
   }
@@ -484,6 +680,16 @@ async function route(
    */
   const grantCall = /^\/api\/voice\/web\/([0-9a-f-]{36})\/grant$/.exec(path);
   if (grantCall && method === 'POST') {
+    // A call is billed by the minute, so it is for an agent with an account,
+    // and for their own conversation.
+    if (authReady().ok) {
+      const allowed = await requires(headers, 'read');
+      if (!allowed.ok) return { status: allowed.status, body: { error: allowed.error } };
+      const theirs = await getSession(grantCall[1]!);
+      if (theirs && (!theirs.owner || theirs.orgId !== allowed.identity.orgId)) {
+        return { status: 403, body: { error: 'That belongs to a different account.' } };
+      }
+    }
     const result = await grantWebCall(grantCall[1]!);
     return result.ok ? ok(result.grant) : bad(result.error, result.status);
   }
@@ -505,6 +711,11 @@ async function route(
   }
 
   if (path === '/api/voice/call' && method === 'POST') {
+    // It rings a real phone and is billed for it: never for a stranger.
+    if (authReady().ok) {
+      const allowed = await requires(headers, 'build');
+      if (!allowed.ok) return { status: allowed.status, body: { error: allowed.error } };
+    }
     const number = String(body?.phoneNumber ?? '').trim();
     if (!/^\+[1-9]\d{7,14}$/.test(number)) {
       return bad('phoneNumber must be in E.164 form, e.g. +15551234567');
@@ -562,14 +773,19 @@ async function route(
         throw err;
       }
     }
-    return ok(view(session));
+    return withVoice(session);
   }
 
-  const match = /^\/api\/sessions\/([0-9a-f-]{36})(\/[a-z]+)?$/.exec(path);
+  const match = /^\/api\/sessions\/([0-9a-f-]{36})(\/[a-z-]+)?$/.exec(path);
   if (!match) return null;
 
   const action = match[2] ?? '';
-  let session = await getSession(match[1]!);
+  /**
+   * Speech changes nothing and needs only whose conversation it is, which
+   * never changes once set: this instance's copy will do, and saves a
+   * database read on every line she says.
+   */
+  let session = (action === '/speak' ? peekSession(match[1]!) : undefined) ?? (await getSession(match[1]!));
   /**
    * The CRM does not expire under a signed-in agent.
    *
@@ -608,6 +824,43 @@ async function route(
     }
   }
 
+  /**
+   * One of Sage's replies, as ElevenLabs speech.
+   *
+   * Only for a conversation that exists, and the owner checks above have run,
+   * so the key can only be spent on Sage's own words in a real conversation.
+   * Said before (the greeting, a short recurring line): at once, and free.
+   */
+  if (action === '/speak' && method === 'POST') {
+    if (!ttsReady()) return bad('Natural voice is not set up.', 409);
+    if (!paidVoiceFor(session)) return { status: 401, body: { error: 'Sign in to continue.' } };
+    const text = String(body?.text ?? '').trim().slice(0, MAX_CHARS_PER_REQUEST);
+    if (!text) return bad('Nothing to say.');
+    try {
+      const started = Date.now();
+      const made = isSpoken(text) ? 'cache' : 'made';
+      const around = {
+        previous: typeof body?.previous === 'string' ? body.previous : undefined,
+        next: typeof body?.next === 'string' ? body.next : undefined,
+      };
+      const audio = await speak(session.id, text, around);
+      return {
+        status: 200,
+        bytes: audio,
+        headers: {
+          'content-type': 'audio/mpeg',
+          'cache-control': 'no-store',
+          // How long the voice took here, and whether it was made or remembered.
+          'server-timing': `voice;desc=${made};dur=${Date.now() - started}`,
+        },
+      };
+    } catch (err) {
+      if (err instanceof SpeechLimit) return bad(err.message, 429);
+      console.error('voice:', err instanceof Error ? err.message : err);
+      return bad('Voice unavailable right now.', 503);
+    }
+  }
+
   // The account's lead form, when this conversation did not build one itself.
   if (session.mode === 'live' && !session.capture && !session.formKey && session.stage === 'built') {
     session.formKey = (await latestFormKey(session.orgId).catch(() => null)) ?? undefined;
@@ -619,6 +872,8 @@ async function route(
     const message = String(body?.message ?? '').trim();
     if (!message) return bad('Say something first.');
     session.history.push({ role: 'user', content: message, at: Date.now() });
+    // The turn's memory, saved while her voice is made rather than before.
+    let remembered: Promise<void> = Promise.resolve();
 
     if (session.mode === 'demo') {
       const turn = scriptedTurn(session.scriptStep, session.scriptAttempt, message, session.draft);
@@ -627,7 +882,9 @@ async function route(
       session.history.push({ role: 'assistant', content: turn.reply, at: Date.now() });
     } else {
       const before = JSON.stringify(session.draft.get().requested ?? null);
-      const { reply, runId } = await liveTurn(session, session.draft);
+      const turn = await liveTurn(session, session.draft, { overlap: true });
+      remembered = turn.remembered;
+      const { reply, runId } = turn;
       session.history.push({ role: 'assistant', content: reply, at: Date.now() });
       if (runId) session.runIds.push(runId);
 
@@ -645,7 +902,8 @@ async function route(
         session.stage = 'talking';
       }
     }
-    return ok(view(session));
+    const [reply] = await Promise.all([withVoice(session), remembered]);
+    return reply;
   }
 
   /**
@@ -658,10 +916,7 @@ async function route(
   if (action === '/diagnosis' && method === 'POST') {
     const parsed = Diagnosis.safeParse(body?.diagnosis);
     if (!parsed.success) {
-      return ok({
-        ok: false,
-        problems: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
-      });
+      return ok({ ok: false, problems: summaryProblems(parsed.error.issues) });
     }
     /**
      * What the screen did not send is taken from what Sage recorded.
@@ -712,6 +967,20 @@ async function route(
     }
     session.plan = { plan: result.plan, lines: result.lines };
     session.stage = 'planned';
+    /**
+     * The people already in their CRM, counted before they approve.
+     *
+     * The build goes into the account, so it is the account's leads that
+     * count, not the conversation's. A count that cannot be read is left out:
+     * the plan still stands, and nobody is written to who was not mentioned.
+     */
+    if (session.mode === 'live') {
+      const account = authReady().ok ? await identify(bearer(headers)) : null;
+      session.plan.older = await olderLeads(account?.orgId ?? session.orgId, result.plan).catch((err) => {
+        console.error('older leads:', err instanceof Error ? err.message : err);
+        return undefined;
+      });
+    }
     return ok({ ok: true, ...view(session) });
   }
 
@@ -740,8 +1009,13 @@ async function route(
       }
       session.owner = allowed.identity.userId;
     }
-    const tier =
-      session.approved.business.entityType === 'sole_proprietor' ? 'sole_proprietor' : 'standard';
+    const tier = claimedTier(session.approved.business.entityType, session.approved.business.ein);
+
+    // Read before the build, so only people counted on the plan are started.
+    const older =
+      session.mode === 'live' && body?.startOlder === true && session.plan.older?.waiting
+        ? await waitingIds(session.orgId)
+        : [];
 
     const result =
       session.mode === 'demo'
@@ -755,10 +1029,30 @@ async function route(
       // "What exists now" card showed empty after a real build.
       const counts = new Map<string, number>();
       for (const e of result.effects) counts.set(e.entity, (counts.get(e.entity) ?? 0) + 1);
+      const hold = await registrationHold(session.orgId);
+      const texts = session.plan.plan.actions.some(
+        (a) => a.actionId === 'sequence.create' && (a.input as { channel?: string }).channel === 'sms',
+      );
+      /**
+       * The people who were here before it. The build is done and stays done
+       * whatever happens here, so a failure is logged and the count is what
+       * really happened.
+       */
+      const people = { carried: 0, started: 0 };
+      try {
+        if (session.plan.plan.actions.some((a) => a.actionId === 'pipeline.create')) {
+          people.carried = await carryLeads(session.orgId);
+        }
+        if (older.length) people.started = (await startWaitingLeads(session.orgId, older)).started;
+      } catch (err) {
+        console.error('older leads after a build:', err instanceof Error ? err.message : err);
+      }
       session.built = {
         ...result,
         created: [...counts].map(([table, count]) => ({ table, count })),
-        onHold: await registrationHold(session.orgId),
+        textsWait: texts && hold.textsWait,
+        onHold: hold.onHold,
+        older: people,
       } as typeof session.built;
     }
     if (result.ok) {
@@ -782,6 +1076,14 @@ async function route(
     }
     // session.built, not result: it carries the counts and the texting hold.
     return ok({ ok: result.ok, ...view(session), built: session.built });
+  }
+
+  // Adding, moving or booking somebody can write to them, so it is work on
+  // leads. Somebody who may only look was stopped on the lead's own page and
+  // not on the board around it.
+  if (method === 'POST' && WORKS_LEADS.has(action) && session.mode === 'live' && authReady().ok) {
+    const allowed = await requires(headers, 'work_leads');
+    if (!allowed.ok) return { status: allowed.status, body: { error: allowed.error } };
   }
 
   /**
@@ -834,6 +1136,12 @@ async function route(
             at,
           })),
         );
+      // When the first message goes: at once, at a time they picked, or not
+      // until they start it themselves.
+      const first = body?.first;
+      const startAt = first === 'none' ? null : first === undefined || first === 'now' ? undefined : timeFrom(first, new Date());
+      if (typeof startAt === 'string') return bad(startAt);
+
       // Two rows: the person, and their position in a pipeline. See crm.ts.
       const phone = String(body?.phone ?? '').trim();
       const email = String(body?.email ?? '').trim();
@@ -846,10 +1154,21 @@ async function route(
         ...(consents.length ? { consents } : {}),
         ...(body?.custom && typeof body.custom === 'object' ? { custom: body.custom as Record<string, unknown> } : {}),
         ...(body?.onPipeline === false ? { onPipeline: false } : {}),
+        ...(startAt === undefined ? {} : { startAt }),
       });
       if (!added.ok) return bad(added.error, added.error === 'Nothing is built yet.' ? 409 : 400);
+      const leadId = added.lead.id;
+      // Sent while they wait, so the answer says whether it went. The lead is
+      // saved either way: whatever goes wrong here is tried again by the runner.
+      const went =
+        first === 'now' && consents.length
+          ? await sendFirst(session.orgId, leadId).catch((err) => {
+              console.error('first message:', err instanceof Error ? err.message : err);
+              return { sent: null, problem: 'It could not go just now. It is tried again in a few minutes.' };
+            })
+          : null;
       const board = await boardFor(session.orgId);
-      return board ? ok(board) : bad('Nothing is built yet.', 409);
+      return board ? ok({ ...board, did: { leadId, first: went } }) : bad('Nothing is built yet.', 409);
     }
 
     if (!session.board) return bad('Nothing is built yet.', 409);
@@ -863,7 +1182,32 @@ async function route(
       createdAt: Date.now(),
     };
     session.board.leads.unshift(lead);
-    return ok(session.board);
+    return ok({ ...session.board, did: { leadId: lead.id } });
+  }
+
+  /**
+   * One lead: everything on file about them, and the changes to it.
+   *
+   * Reading and changing are one address, because every change answers with
+   * the person as they now are. `do` says what to change; without it nothing
+   * is. A change is work on a lead, so a viewer cannot make one.
+   */
+  if (action === '/lead' && method === 'POST') {
+    if (session.mode !== 'live') return bad('Lead details need live mode.', 409);
+    const leadId = String(body?.leadId ?? '');
+    let sent: string | undefined;
+    if (body?.do) {
+      if (authReady().ok) {
+        const allowed = await requires(headers, 'work_leads');
+        if (!allowed.ok) return { status: allowed.status, body: { error: allowed.error } };
+      }
+      const changed = await changeLead(session.orgId, leadId, body as LeadChange);
+      if (!changed.ok) return bad(changed.error);
+      sent = changed.sent;
+    }
+    const lead = await leadDetail(session.orgId, leadId);
+    if (!lead) return bad('That lead is not on file any more.', 404);
+    return ok(sent ? { ...lead, sent } : lead);
   }
 
   /**
@@ -893,7 +1237,35 @@ async function route(
    */
   if (action === '/schedule' && method === 'GET') {
     if (session.mode !== 'live') return bad('The schedule needs live mode.', 409);
-    return ok(await scheduleFor(session.orgId));
+    return ok(await scheduleReply(session.orgId));
+  }
+  /**
+   * Pausing a follow-up, resuming it, and starting it for the new leads who
+   * were never in one. What goes out under the business name is the owner's
+   * to switch; putting a lead into a follow-up is work on leads.
+   */
+  if (action === '/schedule' && method === 'POST') {
+    if (session.mode !== 'live') return bad('The schedule needs live mode.', 409);
+    const what = body?.do;
+    if (authReady().ok) {
+      const allowed = await requires(headers, what === 'start_waiting' ? 'work_leads' : 'edit_messaging');
+      if (!allowed.ok) return { status: allowed.status, body: { error: allowed.error } };
+    }
+    if (what === 'pause' || what === 'resume') {
+      const done = await pauseFollowUp(session.orgId, String(body?.sequenceId ?? ''), what === 'pause');
+      if (!done.ok) return bad(done.error);
+    } else if (what === 'start_waiting') {
+      await startWaitingLeads(session.orgId);
+    } else {
+      return bad('That is not something this page can do.');
+    }
+    return ok(await scheduleReply(session.orgId));
+  }
+
+  /** What the CRM counts by itself, for the overview. */
+  if (action === '/overview' && method === 'GET') {
+    if (session.mode !== 'live') return bad('The overview needs live mode.', 409);
+    return ok(await overviewFor(session.orgId));
   }
 
   /**
@@ -948,6 +1320,58 @@ async function route(
     if (!set.ok) return bad(set.error);
     const view = await dashboardFor(session.orgId);
     return view ? ok(view) : bad('No dashboard was built.', 409);
+  }
+
+  /** The agent's own text alerts, and their consent to them. */
+  if (action === '/alerts' && method === 'GET') {
+    if (session.mode !== 'live') return bad('Text alerts need live mode.', 409);
+    return ok(await alertSettingsFor(session.orgId));
+  }
+  if (action === '/alerts' && method === 'POST') {
+    if (session.mode !== 'live') return bad('Text alerts need live mode.', 409);
+    const saved = await saveAlertSettings(session.orgId, body ?? {});
+    return saved.ok ? ok(saved.settings) : bad(saved.error);
+  }
+
+  /** Where this agent's texting stands: the carrier registration, in plain words. */
+  if (action === '/texting' && method === 'GET') {
+    if (session.mode !== 'live') return ok(NOT_SET_UP);
+    const { usingRealCarrier } = await import('@monabright/messaging');
+    return ok(await textingStatusFor(session.orgId, usingRealCarrier()));
+  }
+  /**
+   * One step of the registration, by what the body carries: `start` it (or
+   * look again, or try again after a rejection), `send` it for approval,
+   * `resend` the confirmation text to an agent with no EIN (it is valid for 24
+   * hours), or the `details` themselves. The terms can be agreed to with
+   * either of the last two.
+   */
+  if (action === '/texting' && method === 'POST') {
+    if (session.mode !== 'live') return bad('Texting setup needs live mode.', 409);
+    // Carrier-visible, and it can bind the business to the terms.
+    const allowed = await requires(headers, 'edit_messaging');
+    if (!allowed.ok) return { status: allowed.status, body: { error: allowed.error } };
+    const { registrar, usingRealCarrier } = await import('@monabright/messaging');
+    // Whoever is signed in now, who may not be who opened the session.
+    const by = { userId: allowed.identity.userId, ...origin(headers) };
+    const done = body?.start
+      ? await startTexting(session.orgId)
+      : body?.send
+        ? await sendTexting(session.orgId, body, by)
+        : body?.resend
+          ? await resendTextingCode(session.orgId, registrar())
+          : await saveTextingDetails(session.orgId, body ?? {}, by);
+    if (!done.ok) return bad(done.error);
+    return ok(await textingStatusFor(session.orgId, usingRealCarrier()));
+  }
+  /** A question about the registration. Costs a model call, so only whoever may act on it. */
+  if (action === '/texting-help' && method === 'POST') {
+    if (session.mode !== 'live') return bad('Texting setup needs live mode.', 409);
+    const allowed = await requires(headers, 'edit_messaging');
+    if (!allowed.ok) return { status: allowed.status, body: { error: allowed.error } };
+    const question = String(body?.question ?? '').trim().slice(0, 500);
+    if (!question) return bad('Type a question first.');
+    return ok({ answer: await askAboutTexting(session.orgId, question) });
   }
 
   if (action === '/snapshot' && method === 'POST') {
@@ -1050,7 +1474,7 @@ async function route(
       const moved = await moveLead(session.orgId, leadId, to);
       if (!moved.ok) return bad(moved.error ?? 'Could not move that lead.', 400);
       const board = await boardFor(session.orgId);
-      return board ? ok(board) : bad('Nothing is built yet.', 409);
+      return board ? ok({ ...board, did: { leadId, started: moved.started ?? [] } }) : bad('Nothing is built yet.', 409);
     }
 
     if (!session.board) return bad('Nothing is built yet.', 409);
@@ -1147,6 +1571,8 @@ function view(session: Session) {
     // What they asked for, numbered; what is switched on so it works, apart.
     plan: session.plan ? describePlan(session.plan.plan).asked : null,
     planSupport: session.plan ? describePlan(session.plan.plan).support : [],
+    // The people already in the CRM, and what this plan would do for them.
+    planOlder: session.plan?.older ?? null,
     // The wording itself, so the owner approves the messages and not only a
     // count of them (WFB-RUL-011: copy goes out with the owner's approval).
     planMessages:

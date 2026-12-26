@@ -10,13 +10,13 @@ import { z } from 'zod';
  *
  * Re-verify against carrier rules before launch — these numbers move.
  */
-export const BrandTier = z.enum(['unregistered', 'sole_proprietor', 'standard']);
+export const BrandTier = z.enum(['unregistered', 'sole_proprietor', 'low_volume_standard', 'standard']);
 export type BrandTier = z.infer<typeof BrandTier>;
 
 export interface SendLimits {
-  /** Hard ceiling across all carriers, messages per second. */
+  /** Hard ceiling across all carriers, messages per second. Twilio queues to it. */
   perSecond: number;
-  /** AT&T is the tightest per-minute limit. */
+  /** AT&T is the tightest per-minute limit. What the send gate paces to. */
   perMinuteAtt: number;
   /** T-Mobile daily cap. */
   perDayTmobile: number;
@@ -27,6 +27,10 @@ export interface SendLimits {
 export const LIMITS: Record<BrandTier, SendLimits> = {
   unregistered: { perSecond: 0, perMinuteAtt: 0, perDayTmobile: 0, segmentsPerDay: 0 },
   sole_proprietor: { perSecond: 1, perMinuteAtt: 15, perDayTmobile: 1_000, segmentsPerDay: 3_000 },
+  // A business with an EIN sending a few thousand texts a day: the cheaper
+  // registration most agencies need. Treating it as standard would allow
+  // 200,000 segments a day that the carriers would refuse.
+  low_volume_standard: { perSecond: 1, perMinuteAtt: 75, perDayTmobile: 2_000, segmentsPerDay: 6_000 },
   // Standard brands are throughput-tiered by trust score. These are
   // conservative floors; raise once the real tier is known per client.
   standard: { perSecond: 10, perMinuteAtt: 240, perDayTmobile: 200_000, segmentsPerDay: 200_000 },
@@ -101,11 +105,17 @@ export type SendResult =
 
 export type RefusalReason =
   | 'campaign_not_approved'
+  /** Monabright AI has paused this agent's texting. */
+  | 'texting_suspended'
   | 'no_consent'
   | 'opted_out'
   | 'quiet_hours'
   | 'rate_limited'
   | 'daily_cap_reached'
+  /** The carrier or email service could not take it just now. Tried again. */
+  | 'send_failed'
+  /** The number or email address cannot receive it. Never tried again. */
+  | 'bad_address'
   /** Owner alerts were never set up, or the owner turned them off. */
   | 'notifications_off';
 
@@ -130,6 +140,20 @@ export const OwnerAlert = z.object({
   idempotencyKey: z.string().min(1),
 });
 export type OwnerAlert = z.infer<typeof OwnerAlert>;
+
+/**
+ * An owner alert as an email, for while their registration has no texts yet.
+ *
+ * Its own type because it is not an OutboundMessage: it goes to the agent and
+ * is only about the contact, so nothing on it may be read as writing to them.
+ */
+export interface OwnerNotice {
+  orgId: string;
+  contactId: string;
+  to: string;
+  body: string;
+  idempotencyKey: string;
+}
 
 /**
  * The wording carriers look for before they approve a campaign.
@@ -177,6 +201,35 @@ export function compliantConsent(businessName: string): { marketingText: string;
   };
 }
 
+/**
+ * What an agent agrees to when they turn on text alerts in the app.
+ *
+ * These are texts Monabright AI sends to its own users, under its own carrier
+ * campaign, so the wording names Monabright AI LLC and links its own website
+ * policies, not the agent's.
+ */
+export const ALERT_TERMS_URL = 'https://monabrightai.com/terms-of-service-page';
+export const ALERT_PRIVACY_URL = 'https://monabrightai.com/privacy-policy-page';
+export const ALERT_CONSENT_TEXT =
+  'I agree to receive text alerts from Monabright AI LLC about my account, such as lead replies and ' +
+  'appointment reminders, at the number provided. Message frequency varies. Message and data rates may ' +
+  'apply. Reply STOP to opt out, HELP for help. Consent is not a condition of purchase. Your mobile ' +
+  'number will not be shared or sold to third parties.';
+
+/**
+ * What an agent agrees to when they create their account.
+ *
+ * Every agent is registered with the carriers under their own business, so the
+ * consent of the people they text is theirs to have. This is where they say
+ * so, and it is recorded word for word. A change to the wording is a new
+ * version, and the agent is asked again before anything more is registered.
+ */
+export const AGENT_TERMS_VERSION = '2026-12-18';
+export const AGENT_TERMS_TEXT =
+  'I agree to the Monabright AI LLC Terms of Service and Privacy Policy. I am responsible for the texts ' +
+  'and emails sent from my account: I will only contact people who have agreed to hear from me, and I ' +
+  'will follow the laws and carrier rules that apply to my messages.';
+
 /** Which required clauses a piece of published wording is missing. */
 export function missingSmsClauses(text: string): string[] {
   return REQUIRED_SMS_CLAUSES.filter((c) => !c.test.test(text)).map((c) => c.name);
@@ -194,6 +247,8 @@ export interface MessageProvider {
   readonly name: string;
   send(msg: OutboundMessage): Promise<{ providerId: string; simulated: boolean }>;
   sendEmail?(msg: OutboundMessage): Promise<{ providerId: string; simulated: boolean }>;
+  /** Email to the agent themselves, from Sage. */
+  sendNotice?(notice: OwnerNotice): Promise<{ providerId: string; simulated: boolean }>;
 
   /**
    * What the registrar says about a campaign.
@@ -207,34 +262,5 @@ export interface MessageProvider {
    * and read from there.
    */
   campaignStatus(orgId: string): Promise<'none' | 'pending' | 'approved' | 'rejected'>;
-
-  /**
-   * Hand a brand and campaign to the registrar.
-   *
-   * Optional so a provider can exist without one — but a provider that cannot
-   * register is a provider whose traffic will be refused, so this is the
-   * method that makes the rest of it useful.
-   */
-  submitRegistration?(submission: unknown): Promise<RegistrationReceipt>;
-
-  /** Ask again about a submission that was pending. */
-  registrationStatus?(brandId: string, campaignId: string): Promise<RegistrationReceipt>;
 }
 
-/**
- * What a registrar hands back.
- *
- * `assignedTier` is the load-bearing field. A brand's throughput is set by a
- * trust score the registrar works out after looking at the business, so it
- * cannot be known in advance — which is why what the owner claimed and what
- * was granted are two different values in this system, and why a sequence
- * sized against the first is sized against a guess.
- */
-export interface RegistrationReceipt {
-  brandId: string;
-  campaignId: string;
-  status: 'submitted' | 'pending' | 'approved' | 'rejected';
-  assignedTier?: BrandTier;
-  /** Present when rejected. The single most useful thing for the next attempt. */
-  reason?: string;
-}

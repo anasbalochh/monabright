@@ -6,26 +6,10 @@ import {
   defineAction,
   fitsDailyCeiling,
   missingSmsClauses,
-  registrationGaps,
   type BrandTier,
   type Effect,
 } from '@monabright/shared';
-
-/** The registration-relevant columns on orgs, written from the Diagnosis. */
-interface OrgRegistrationRow {
-  legal_name: string | null;
-  entity_type: string | null;
-  ein: string | null;
-  address_line1: string | null;
-  address_line2: string | null;
-  city: string | null;
-  state: string | null;
-  postal_code: string | null;
-  website: string | null;
-  contact_name: string | null;
-  contact_email: string | null;
-  contact_phone: string | null;
-}
+import { prepareRegistration } from './registration.js';
 
 /**
  * The build action catalog.
@@ -191,6 +175,7 @@ export const consentEnable = defineAction({
       name: 'Consent',
       fields: [],
       consent_text: input.marketingText,
+      transactional_text: input.transactionalText,
     });
     return [{ entity: 'forms', entityId: row.id }];
   },
@@ -480,11 +465,8 @@ export const teamEnable = defineAction({
  * arithmetic on an agent's business — the model only writes the sentence over
  * the top of numbers code produced.
  *
- * The source defaults to manual, and that is the honest default rather than a
- * placeholder. WFG has no public API; the extraction layer is a later stage. A
- * dashboard the agent can fill in themselves says something true on day one,
- * and switching it to 'wfg' later changes where the snapshots come from and
- * nothing else.
+ * The numbers are the ones the agent enters. Reading them from WFG's back
+ * office is not offered: the client's decision, 2026-12-14, for compliance.
  *
  * Targets are written with it. A dashboard without one cannot say whether
  * someone is behind — only what happened — and "you wrote 6 cases" is a number,
@@ -497,7 +479,7 @@ export const dashboardCreate = defineAction({
     'against. Use when the owner cannot see where they stand.',
   input: z.object({
     name: z.string().min(1).max(80),
-    source: z.enum(['manual', 'wfg']).default('manual'),
+    source: z.literal('manual').default('manual'),
     metrics: z.array(z.string().min(1).max(40)).min(1).max(12),
     targets: z
       .array(
@@ -514,11 +496,11 @@ export const dashboardCreate = defineAction({
       .max(12)
       .default([]),
   }),
-  preview: ({ name, metrics, targets, source }) =>
+  preview: ({ name, metrics, targets }) =>
     `Create a dashboard "${name}" tracking ${metrics.length} ` +
     `${metrics.length === 1 ? 'signal' : 'signals'}` +
     (targets.length ? ` against ${targets.length} of your own targets` : ' (no targets yet)') +
-    (source === 'manual' ? ', from numbers you enter yourself.' : ', from your back office.'),
+    ', from numbers you enter yourself.',
   async apply(ctx, input): Promise<Effect[]> {
     // Unique on (org_id, name). A dashboard by this name already exists, so
     // the targets below are the only part of this step left to do — and those
@@ -538,9 +520,8 @@ export const dashboardCreate = defineAction({
     }
 
     /**
-     * The source row is what a later extraction run writes snapshots against.
-     * Created disconnected, because nothing is connected yet and saying
-     * otherwise would make the dashboard look broken rather than empty.
+     * Where the dashboard's numbers come from: the agent, typing them in.
+     * 'disconnected' because no outside system is, or will be, connected.
      *
      * One per kind per org (unique), so an account's second build — a second
      * dashboard — reuses it. Inserting again failed the whole build and rolled
@@ -1089,143 +1070,10 @@ export const a2pRegister = defineAction({
     `Register your business with the carriers so your texts can be delivered — a ${useCase.replace('_', ' ')} campaign. ` +
     'Review usually takes one to three weeks, and nothing can send until it clears.',
   async apply(ctx, input): Promise<Effect[]> {
-    const org = await ctx.db.selectOne<OrgRegistrationRow>('orgs', { id: ctx.orgId });
-
-    // Real messages from the sequences that were built, in the order they go
-    // out. Capped at five because that is what a registrar takes, and a
-    // reviewer reading five is reading the programme.
-    const steps = await ctx.db.selectMany<{ body: string; position: number }>(
-      'sequence_steps',
-      { audience: 'contact' },
-    );
-    const sampleMessages = [...steps]
-      .sort((a, b) => a.position - b.position)
-      .map((s) => s.body)
-      .slice(0, 5);
-
-    // The consent form published by consent.enable. Its wording is what a
-    // reviewer checks the policy pages against.
-    const consent = await ctx.db.selectOne<{ slug: string; consent_text: string }>('forms', {
-      slug: 'consent',
-    });
-    /**
-     * Where the policy pages live.
-     *
-     * The capture form's slug, not the consent record's, and not a form found
-     * by guessing at the name the Builder chose — a name is the model's to
-     * pick, so matching on one would be a URL that silently moved whenever the
-     * wording did.
-     *
-     * The honest limitation, because a wrong URL here is the expensive kind of
-     * wrong: the public pages are served today from session state keyed by a
-     * value of its own, so this path is the intended shape rather than a
-     * verified address. `registrationGaps` refuses anything that is not
-     * publicly reachable, which catches the localhost case — but a submission
-     * should not go out until someone has opened both links.
-     */
-    const publicBase = (process.env.PUBLIC_BASE_URL ?? '').replace(/\/+$/, '');
-    const forms = await ctx.db.selectMany<{ slug: string; name: string }>('forms', {});
-    const capture = forms.find((f) => f.slug !== 'consent');
-    const key = capture?.slug ?? '';
-    const privacyUrl = publicBase && key ? `${publicBase}/f/${key}/privacy` : '';
-    const termsUrl = publicBase && key ? `${publicBase}/f/${key}/terms` : '';
-
-    /**
-     * Every reason this would be refused, found before it is sent.
-     *
-     * This is the whole value of the action. Carrier review is one to three
-     * weeks, so a submission that goes out missing a website comes back three
-     * weeks later, and the client has lost three weeks to something that was
-     * knowable on day one. Refusing here costs a conversation.
-     */
-    const gaps = registrationGaps({
-      legalName: org?.legal_name,
-      entityType: org?.entity_type,
-      ein: org?.ein,
-      addressLine1: org?.address_line1,
-      city: org?.city,
-      state: org?.state,
-      postalCode: org?.postal_code,
-      website: org?.website,
-      contactName: org?.contact_name,
-      email: org?.contact_email,
-      phone: org?.contact_phone,
-      consentText: consent?.consent_text,
-      privacyUrl,
-      termsUrl,
-      sampleMessages,
-    });
-
-    /**
-     * One live attempt per org. A later build finds it and leaves it — or, if
-     * it was waiting on something, brings it up to date.
-     */
-    for (const status of ['draft', 'submitted', 'pending', 'approved']) {
-      if (await ctx.db.selectOne<{ id: string }>('a2p_registrations', { status })) return [];
-    }
-    const waiting = await ctx.db.selectOne<{ id: string }>('a2p_registrations', { status: 'blocked' });
-
-    /**
-     * Something is missing: record what, and let the rest of the build stand.
-     *
-     * This used to throw, and the executor rolled back everything with it — an
-     * owner with no website got no pipeline, no form and no follow-up. Seen in
-     * production. Texts cannot go out until a registration clears whatever
-     * happens (the send gate checks), so refusing the CRM protected nothing.
-     * A 'blocked' row is never submitted.
-     */
-    const blockedOn = gaps.length
-      ? [
-          ...gaps.filter((g) => g.blocks === 'owner').map((g) => g.says),
-          ...gaps.filter((g) => g.blocks === 'build').map((g) => g.says),
-        ].join('\n')
-      : null;
-
-    const fields = {
-      status: blockedOn ? 'blocked' : 'draft',
-      blocked_on: blockedOn,
-      use_case: input.useCase,
-      description: input.description,
-      opt_in_description: input.optInDescription,
-      sample_messages: sampleMessages,
-      privacy_url: privacyUrl,
-      terms_url: termsUrl,
-      // Kept whole. Three weeks later, "what did they object to" is a question
-      // only the exact submission can answer.
-      payload: {
-        brand: {
-          legalName: org?.legal_name ?? null,
-          entityType: org?.entity_type ?? null,
-          ein: org?.ein ?? null,
-          addressLine1: org?.address_line1 ?? null,
-          addressLine2: org?.address_line2 ?? null,
-          city: org?.city ?? null,
-          state: org?.state ?? null,
-          postalCode: org?.postal_code ?? null,
-          website: org?.website ?? null,
-          contactName: org?.contact_name ?? null,
-          email: org?.contact_email ?? null,
-          phone: org?.contact_phone ?? null,
-        },
-        campaign: {
-          useCase: input.useCase,
-          description: input.description,
-          optInDescription: input.optInDescription,
-          sampleMessages,
-          privacyUrl,
-          termsUrl,
-        },
-      },
-    };
-
-    if (waiting) {
-      // Updated in place, and not returned as an effect: this build did not
-      // create it, so a later failure must not delete it.
-      await ctx.db.update('a2p_registrations', waiting.id, fields);
-      return [];
-    }
-    const row = await ctx.db.insert('a2p_registrations', fields);
-    return [{ entity: 'a2p_registrations', entityId: row.id }];
+    // Updated in place when one is waiting, and then not an effect: this build
+    // did not create it, so a later failure must not delete it.
+    const created = await prepareRegistration(ctx.db, ctx.orgId, input);
+    return created ? [{ entity: 'a2p_registrations', entityId: created }] : [];
   },
 });
 

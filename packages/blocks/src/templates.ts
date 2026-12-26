@@ -56,7 +56,7 @@ export const SEQUENCE_TEMPLATES: SequenceTemplate[] = [
       c(0, "Hi {first_name}, it's {{owner}} with {{business}}. You asked about coverage, so I wanted to reach out. When is a good time for a quick call? Reply STOP to opt out."),
       c(24, "Hi {first_name}, {{owner}} again. Happy to work around your schedule. Is a morning or an evening call easier this week?"),
       c(48, "{first_name}, I don't want your request to slip through the cracks. Reply with a time and I'll call you then."),
-      o(24, '{first_name} has not replied to 3 texts since asking about coverage. A call from you today is the best next step.'),
+      o(24, '{first_name} has not replied to 3 messages since asking about coverage. A call from you today is the best next step.'),
       c(72, "Hi {first_name}, I'll leave this open for now. Whenever you're ready to look at your options, just reply here. - {{owner}}"),
     ],
     email: [
@@ -97,7 +97,7 @@ export const SEQUENCE_TEMPLATES: SequenceTemplate[] = [
       c(0, "Hi {first_name}, it's {{owner}} with {{business}}. Great to have you at the meeting. What stood out to you most? Reply STOP to opt out."),
       c(48, 'Hi {first_name}, {{owner}} here. Happy to answer any questions from the presentation. Would a quick call this week work?'),
       c(72, "{first_name}, I'd love to hear what you thought. Is a short call easier in the morning or the evening?"),
-      o(24, '{first_name} came to your meeting and has not replied to 3 texts. A personal call from you is the best next step.'),
+      o(24, '{first_name} came to your meeting and has not replied to 3 messages. A personal call from you is the best next step.'),
       c(72, "Hi {first_name}, I'll leave this open for now. Whenever you want to pick it up, just reply here. - {{owner}}"),
     ],
     email: [
@@ -114,7 +114,7 @@ export const SEQUENCE_TEMPLATES: SequenceTemplate[] = [
     sms: [
       c(0, "Hi {first_name}, sorry we missed each other today. Life happens! Reply with a time that suits you and I'll rebook. - {{owner}}. Reply STOP to opt out."),
       c(48, 'Hi {first_name}, checking back in. Would another day this week work for a quick call?'),
-      o(72, '{first_name} missed their appointment and has not replied to 2 texts. Call them directly today.'),
+      o(72, '{first_name} missed their appointment and has not replied to 2 messages. Call them directly today.'),
     ],
     email: [
       c(0, "Hi {first_name},\n\nSorry we missed each other. It happens! Reply with a time that suits you and I'll set up a new call.\n\n{{owner}}", 'Sorry we missed each other'),
@@ -159,7 +159,7 @@ export const SEQUENCE_TEMPLATES: SequenceTemplate[] = [
       c(720, "Hi {first_name},\n\nThank you again for trusting me. If you know someone who could use a hand looking at their coverage, I'm always glad to help.\n\n{{owner}}\n{{business}}", 'Thank you again'),
     ],
     sms: [
-      c(0, "Hi {first_name}, it's {{owner}} with {{business}}. Thank you for trusting me with your coverage. If anything changes, just text me here. Reply STOP to opt out."),
+      c(0, "Hi {first_name}, it's {{owner}} with {{business}}. Thank you for trusting me with your coverage. If anything changes, just reply here. Reply STOP to opt out."),
       c(168, 'Hi {first_name}, a quick check that everything is in order. Any questions about your policy, just reply. - {{owner}}'),
       c(552, "Hi {first_name}, it's been about a month. Is everything with your policy as you expected? I'm here for any questions. - {{owner}}"),
       c(720, "Hi {first_name}, {{owner}} here. If anything has changed lately, a new address, a new job, a new family member, tell me and I'll make sure your coverage still fits."),
@@ -232,7 +232,12 @@ export function expandTemplate(
   const template = templateById(id);
   const steps = template?.[channel];
   if (!steps) return null;
-  const fill = (s: string) => s.replace(/\{\{owner\}\}/g, who.owner).replace(/\{\{business\}\}/g, who.business);
+  // An agent whose business carries their own name is not "Charles with
+  // Charles", and does not sign twice.
+  const same = who.owner.trim().toLowerCase() === who.business.trim().toLowerCase();
+  const once = (s: string) =>
+    same ? s.replace(/\{\{owner\}\} with \{\{business\}\}|\{\{owner\}\}\n\{\{business\}\}/g, '{{owner}}') : s;
+  const fill = (s: string) => once(s).replace(/\{\{owner\}\}/g, who.owner).replace(/\{\{business\}\}/g, who.business);
   return steps.map((step) => ({
     ...step,
     body: fill(step.body),

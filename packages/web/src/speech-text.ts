@@ -53,3 +53,25 @@ export function speechPieces(text: string, max = 200): string[] {
   }
   return pieces.map((p) => p.trim()).filter(Boolean);
 }
+
+/**
+ * Pieces grouped for the natural voice: the first alone, so she starts
+ * talking quickly, then a few sentences a request, so a reply is a handful
+ * of calls rather than one per sentence.
+ */
+export function remoteChunks(pieces: string[], max = 400): string[] {
+  const chunks: string[] = [];
+  for (const [i, piece] of pieces.entries()) {
+    const last = chunks[chunks.length - 1];
+    if (i > 1 && last !== undefined && (last + ' ' + piece).length <= max) chunks[chunks.length - 1] = `${last} ${piece}`;
+    else chunks.push(piece);
+  }
+  return chunks;
+}
+
+/** The first words of a reply as audio, sent by the server with the reply. */
+export interface ReadyVoice {
+  text: string;
+  /** MP3, base64. */
+  audio: string;
+}

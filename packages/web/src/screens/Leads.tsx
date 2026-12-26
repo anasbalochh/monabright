@@ -7,17 +7,24 @@ import {
   type DashboardView,
   type AddOptions,
   type Lead,
+  type OverviewCounts,
   type ScheduleView,
   type TeamMember,
 } from "../api.js";
+import { grantedChannels } from "../consent.js";
 import { Drawer } from "../components/Drawer.js";
 import { Avatar, Icon, type IconName } from "../components/Icon.js";
 import { Appointments } from "./Appointments.js";
+import { Automations } from "./Automations.js";
 import { Dashboard, stageColor } from "./Dashboard.js";
 import { ago } from "./focus.js";
 import { Team } from "./Team.js";
+import { Texting } from "./Texting.js";
+import { LeadPage } from "./LeadPage.js";
+import { TEXTING_LABEL } from "../texting-words.js";
+import { addedWords, fromField, startsNow, suggested, toField } from "../send-time.js";
 import { ProfileForm } from "../components/ProfileForm.js";
-import type { AgentProfile } from "../api.js";
+import type { AgentProfile, AlertSettings, TextingStatus } from "../api.js";
 
 /**
  * The CRM the build made.
@@ -31,7 +38,7 @@ import type { AgentProfile } from "../api.js";
  * stand, what to focus on — then the pipeline, the contacts, the meetings,
  * what goes out on its own, and the team.
  */
-type Tab = "overview" | "board" | "table" | "diary" | "schedule" | "team" | "profile";
+type Tab = "overview" | "board" | "table" | "diary" | "schedule" | "texting" | "team" | "profile";
 
 const NAV: { tab: Tab; label: string; icon: IconName; live?: boolean }[] = [
   { tab: "overview", label: "Overview", icon: "home", live: true },
@@ -39,6 +46,7 @@ const NAV: { tab: Tab; label: string; icon: IconName; live?: boolean }[] = [
   { tab: "table", label: "Contacts", icon: "users" },
   { tab: "diary", label: "Meetings", icon: "calendar", live: true },
   { tab: "schedule", label: "Automations", icon: "bolt", live: true },
+  { tab: "texting", label: "Texting registration", icon: "chat", live: true },
   { tab: "team", label: "Team", icon: "shield", live: true },
   { tab: "profile", label: "Profile", icon: "users", live: true },
 ];
@@ -67,6 +75,11 @@ const HEADINGS: Record<
     hint: () =>
       "Your follow-ups, what starts each one, and who is in them right now.",
   },
+  texting: {
+    title: "Texting registration",
+    hint: () =>
+      "Your own registration with the US phone carriers, made through Twilio: your business, your website, your number and your campaign.",
+  },
   team: {
     title: "Team",
     hint: () =>
@@ -87,6 +100,7 @@ export function Leads({
   formUrl,
   onAdd,
   onMove,
+  onBoard,
   onBack,
 }: {
   board: Board;
@@ -101,10 +115,14 @@ export function Leads({
     contact: string,
     agreed: { sms: boolean; email: boolean },
     options?: AddOptions,
-  ): void;
-  onMove(leadId: string, stage: string): void;
+  ): Promise<Board>;
+  onMove(leadId: string, stage: string): Promise<Board>;
+  onBoard(board: Board): void;
   onBack(): void;
 }) {
+  /** The lead that is open. Live only: demo mode has nothing on file to open. */
+  const [open, setOpen] = useState<string | null>(null);
+  const openLead = sessionId ? setOpen : undefined;
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
@@ -123,14 +141,24 @@ export function Leads({
   /** Off for a recruit or a client: on file, followed up from their own date, not the sales pipeline. */
   const [onPipeline, setOnPipeline] = useState(true);
   const fields = board.fields ?? [];
-  /** The name just added, highlighted until the next one. */
+  /** When their first message goes: at once, at a time, or not until it is started by hand. */
+  const [first, setFirst] = useState<"now" | "at" | "none">("now");
+  const [firstAt, setFirstAt] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [addError, setAddError] = useState("");
+  /** The lead just added, highlighted until the next one. */
   const [recent, setRecent] = useState<string | null>(null);
+  /** What the last thing they did set off, or why it did not work. */
+  const [toast, setToast] = useState<{ who?: string; words: string; bad?: boolean; leadId?: string } | null>(null);
   const [adding, setAdding] = useState(false);
   const [query, setQuery] = useState("");
   const [layout, setLayout] = useState<Tab>(sessionId ? "overview" : "board");
   const [appointments, setAppointments] = useState<Appointment[] | null>(null);
   const [team, setTeam] = useState<TeamMember[] | null>(null);
   const [dashboard, setDashboard] = useState<DashboardView | null>(null);
+  /** The build had no dashboard to type numbers into, which is ordinary and no error. */
+  const [noDashboard, setNoDashboard] = useState(false);
+  const [counts, setCounts] = useState<OverviewCounts | null>(null);
   const [schedule, setSchedule] = useState<ScheduleView | null>(null);
   /**
    * Whatever each part failed to load, by part.
@@ -157,12 +185,37 @@ export function Leads({
     api.profile().then((r) => setCalled(r.profile.preferredName)).catch(() => {});
   }, [sessionId, layout]);
 
-  // Loaded when the tab that needs it is opened, not with the board: most
-  // visits to this screen are somebody adding a lead.
+  /** Whether their texts can go out yet, and if not, what they wait on. */
+  const [texting, setTexting] = useState<TextingStatus | null>(null);
   useEffect(() => {
-    if (layout !== "schedule" || !sessionId || schedule) return;
-    api.schedule(sessionId).then(setSchedule).catch(fail("schedule"));
-  }, [layout, sessionId, schedule]);
+    if (!sessionId) return;
+    api.texting(sessionId).then(setTexting).catch(() => {});
+  }, [sessionId]);
+
+  // "Try again" is opening the page again, so what failed last time is
+  // forgotten first: the roster and the dashboard are only asked for while
+  // nothing went wrong, and once it had they stayed broken until a reload.
+  useEffect(() => setErrors({}), [layout]);
+
+  // Loaded when the tab that needs it is opened, not with the board: most
+  // visits to this screen are somebody adding a lead. Read again each time,
+  // and when a lead opened from it is closed: who is in what has changed.
+  useEffect(() => {
+    if (layout !== "schedule" || !sessionId || open) return;
+    api
+      .schedule(sessionId)
+      .then((view) => {
+        setSchedule(view);
+        setErrors(({ schedule: _, ...rest }) => rest);
+      })
+      .catch(fail("schedule"));
+  }, [layout, sessionId, open]);
+
+  // Counted by the CRM, so it is right again after every lead added or moved.
+  useEffect(() => {
+    if (layout !== "overview" || !sessionId) return;
+    api.overview(sessionId).then(setCounts).catch(() => {});
+  }, [layout, sessionId, board]);
 
   // Every action on the diary returns the whole list, so this only ever runs
   // for the first look.
@@ -189,43 +242,91 @@ export function Leads({
   }, [layout, sessionId, team, errors.team]);
 
   useEffect(() => {
-    if (layout !== "overview" || !sessionId || dashboard || errors.dashboard)
+    if (layout !== "overview" || !sessionId || dashboard || noDashboard || errors.dashboard)
       return;
-    api.dashboard(sessionId).then(setDashboard).catch(fail("dashboard"));
-  }, [layout, sessionId, dashboard, errors.dashboard]);
+    api
+      .dashboard(sessionId)
+      .then(setDashboard)
+      .catch((e: Error & { status?: number }) =>
+        e.status === 409 ? setNoDashboard(true) : fail("dashboard")(e),
+      );
+  }, [layout, sessionId, dashboard, noDashboard, errors.dashboard]);
 
-  // "Saved" goes away on its own; the highlight on the card stays.
+  // It goes away on its own, and stays longer when there is something to act on.
   useEffect(() => {
-    if (!recent) return;
-    const t = setTimeout(
-      () => setRecent((r) => (r === recent ? null : r)),
-      6000,
-    );
+    if (!toast) return;
+    const t = setTimeout(() => {
+      setToast(null);
+      setRecent(null);
+    }, toast.bad ? 15_000 : 9_000);
     return () => clearTimeout(t);
-  }, [recent]);
+  }, [toast]);
 
-  function add() {
+  // A box is only ticked for a channel they gave: no texts without a mobile.
+  const agreed = { sms: agreedSms && Boolean(phone.trim()), email: agreedEmail && Boolean(email.trim()) };
+  /** Adding them would send something, so when is worth asking. */
+  const mayWrite = startsNow(board).length > 0 && onPipeline;
+  const willWrite = mayWrite && (agreed.sms || agreed.email);
+
+  /** The form keeps what was typed until the server has it. */
+  async function add() {
     const n = name.trim();
-    if (!n || busy) return;
+    if (!n || busy || saving) return;
     const p = phone.trim();
     const e = email.trim();
-    setName("");
-    setPhone("");
-    setEmail("");
-    setAgreedSms(false);
-    setAgreedEmail(false);
-    setRecent(n);
-    setAdding(false);
+    const at = first === "at" ? fromField(firstAt) : null;
+    if (willWrite && first === "at" && !at) return setAddError("Choose the day and the time of the first message.");
     const values = Object.fromEntries(Object.entries(custom).filter(([, v]) => v.trim()));
-    // A box is only ticked for a channel they gave: no texts without a mobile.
-    onAdd(n, p || e, { sms: agreedSms && Boolean(p), email: agreedEmail && Boolean(e) }, {
-      ...(p ? { phone: p } : {}),
-      ...(e ? { email: e } : {}),
-      ...(Object.keys(values).length ? { custom: values } : {}),
-      ...(onPipeline ? {} : { onPipeline: false }),
-    });
-    setCustom({});
-    setOnPipeline(true);
+    setSaving(true);
+    setAddError("");
+    try {
+      const after = await onAdd(n, p || e, agreed, {
+        ...(p ? { phone: p } : {}),
+        ...(e ? { email: e } : {}),
+        ...(Object.keys(values).length ? { custom: values } : {}),
+        ...(onPipeline ? {} : { onPipeline: false }),
+        ...(willWrite ? { first: at ?? first } : {}),
+      });
+      const leadId = after.did?.leadId;
+      setToast({
+        who: n,
+        ...(leadId ? { leadId } : {}),
+        ...addedWords(after, { agreed: agreed.sms || agreed.email, first, ...(at ? { at } : {}) }),
+      });
+      setRecent(leadId ?? null);
+      setAdding(false);
+      setName("");
+      setPhone("");
+      setEmail("");
+      setAgreedSms(false);
+      setAgreedEmail(false);
+      setCustom({});
+      setOnPipeline(true);
+      setFirst("now");
+      setFirstAt("");
+    } catch (err) {
+      setAddError((err as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  /** Moving somebody can start a follow-up, so it says when it did. */
+  async function move(leadId: string, stage: string) {
+    const who = board.leads.find((l) => l.id === leadId)?.name;
+    try {
+      const after = await onMove(leadId, stage);
+      const started = after.did?.started ?? [];
+      if (started.length) {
+        setToast({
+          ...(who ? { who } : {}),
+          leadId,
+          words: `Moved to “${stage}”. ${started.map((s) => `“${s}”`).join(" and ")} started. Open them to send the first message now or choose a time.`,
+        });
+      }
+    } catch (err) {
+      setToast({ ...(who ? { who } : {}), words: `Not moved. ${(err as Error).message}`, bad: true });
+    }
   }
 
   /** The stage after this one, or null at the end of the pipeline. */
@@ -245,16 +346,27 @@ export function Leads({
       : board.leads;
   }, [board.leads, query]);
 
+  /**
+   * The leads in each lane, sorted once. Each lane used to go through every
+   * lead, and dragging a card redraws the board on every mouse move.
+   */
+  const byStage = useMemo(() => {
+    const lanes = new Map<string, Lead[]>();
+    for (const l of shown) {
+      const lane = lanes.get(l.stage);
+      if (lane) lane.push(l);
+      else lanes.set(l.stage, [l]);
+    }
+    return lanes;
+  }, [shown]);
+
   const drop = (stage: string, id: string) => {
     const lead = board.leads.find((l) => l.id === id);
-    if (lead && lead.stage !== stage && !busy) onMove(id, stage);
+    if (lead && lead.stage !== stage && !busy) void move(id, stage);
     setDragging(null);
     setOver(null);
   };
 
-  const justSaved = recent
-    ? board.leads.find((l) => l.name === recent)
-    : undefined;
   const real = board.leads.filter((l) => !l.sample && l.onPipeline !== false).length;
   const tabs = NAV.filter((n) => !n.live || sessionId);
 
@@ -309,6 +421,15 @@ export function Leads({
               </div>
             </div>
           )}
+          {texting && (
+            <div className="formlink texting">
+              <span>Text messages</span>
+              <strong>{TEXTING_LABEL[texting.state]}</strong>
+              <button className="linkish" onClick={() => setLayout("texting")}>
+                Open registration
+              </button>
+            </div>
+          )}
           <button className="crm-back" onClick={onBack}>
             <Icon name="chat" size={16} /> Talk to Sage
           </button>
@@ -340,10 +461,25 @@ export function Leads({
           </header>
         )}
 
-        {justSaved && (
-          <div className="toast" role="status">
-            <Icon name="check" size={16} /> <strong>{justSaved.name}</strong>{" "}
-            saved in “{justSaved.stage}”.
+        {toast && (
+          <div className={toast.bad ? "toast bad" : "toast"} role={toast.bad ? "alert" : "status"}>
+            <span>
+              {toast.who && <strong>{toast.who}. </strong>}
+              {toast.words}
+            </span>
+            {toast.leadId && openLead && open !== toast.leadId && (
+              <button
+                onClick={() => {
+                  setOpen(toast.leadId!);
+                  setToast(null);
+                }}
+              >
+                Open
+              </button>
+            )}
+            <button aria-label="Dismiss" onClick={() => setToast(null)}>
+              <Icon name="close" size={14} />
+            </button>
           </div>
         )}
 
@@ -353,11 +489,15 @@ export function Leads({
               sessionId={sessionId}
               view={dashboard}
               error={errors.dashboard}
+              notBuilt={noDashboard}
               onChange={setDashboard}
               board={board}
+              counts={counts}
+              texting={texting}
               members={team}
               owner={called ?? owner}
-              onGo={(t) => setLayout(t)}
+              onGo={(t) => (t === "add" ? setAdding(true) : t === "sage" ? onBack() : setLayout(t))}
+              onOpenLead={openLead}
             />
             <button
               className="fab"
@@ -370,7 +510,7 @@ export function Leads({
         ) : layout === "board" ? (
           <div className="kanban">
             {board.stages.map((stage, i) => {
-              const inStage = shown.filter((l) => l.stage === stage);
+              const inStage = byStage.get(stage) ?? [];
               return (
                 <section
                   className={`lane ${over === stage ? "over" : ""}`}
@@ -404,12 +544,13 @@ export function Leads({
                       <LeadCard
                         key={lead.id}
                         lead={lead}
-                        fresh={Boolean(recent && lead.name === recent)}
+                        fresh={recent === lead.id}
                         dragging={dragging === lead.id}
                         onward={next(lead.stage)}
                         busy={busy}
-                        onMove={onMove}
+                        onMove={move}
                         onDrag={setDragging}
+                        onOpen={openLead}
                       />
                     ))}
                   </div>
@@ -418,7 +559,18 @@ export function Leads({
             })}
           </div>
         ) : layout === "schedule" ? (
-          <Schedule view={schedule} error={errors.schedule ?? ""} />
+          <Automations
+            sessionId={sessionId!}
+            view={schedule}
+            error={errors.schedule ?? ""}
+            textingOn={texting?.state === "live"}
+            onChange={(view) => {
+              setSchedule(view);
+              // The board says which follow-ups a new lead starts.
+              api.leads(sessionId!).then(onBoard).catch(() => {});
+            }}
+            onOpenLead={setOpen}
+          />
         ) : layout === "diary" ? (
           <div className="panelwrap">
             <Appointments
@@ -430,7 +582,9 @@ export function Leads({
             />
           </div>
         ) : layout === "profile" ? (
-          <ProfilePage />
+          <ProfilePage sessionId={sessionId} />
+        ) : layout === "texting" ? (
+          <Texting sessionId={sessionId!} texting={texting} onChange={setTexting} />
         ) : layout === "team" ? (
           <Team
             sessionId={sessionId!}
@@ -455,13 +609,13 @@ export function Leads({
                   {shown.map((lead) => (
                     <tr
                       key={lead.id}
-                      className={recent && lead.name === recent ? "fresh" : ""}
+                      className={recent === lead.id ? "fresh" : ""}
                     >
                       <td>
                         <div className="person">
                           <Avatar name={lead.name} size={30} />
                           <div>
-                            <strong>{lead.name}</strong>
+                            <OpenLead lead={lead} onOpen={openLead} />
                             {lead.sample && (
                               <span className="sample">Sample</span>
                             )}
@@ -489,7 +643,7 @@ export function Leads({
                       </td>
                       <td>
                         {lead.consents ? (
-                          <Consent records={lead.consents} />
+                          <Consent records={lead.consents} optedOut={lead.optedOut} />
                         ) : (
                           <span className="dim">—</span>
                         )}
@@ -511,10 +665,22 @@ export function Leads({
         )}
       </main>
 
+      {sessionId && (
+        <LeadPage
+          sessionId={sessionId}
+          leadId={open}
+          board={board}
+          busy={busy}
+          onMove={move}
+          onBoard={onBoard}
+          onClose={() => setOpen(null)}
+        />
+      )}
+
       <Drawer
         open={adding}
         title="Add a lead"
-        subtitle={`They go into “${board.stages[0] ?? board.pipeline}”, and the follow-up for that stage starts.`}
+        subtitle={addLeadPromise(board)}
         onClose={() => setAdding(false)}
       >
         <div className="formgrid">
@@ -620,9 +786,56 @@ export function Leads({
             Tick only what they actually agreed to. Nothing is sent without it.
           </p>
         </fieldset>
+        {/* Shown from the start: hidden until a box was ticked, nobody knew it was there. */}
+        {mayWrite && (
+          <fieldset className="agreed" disabled={!willWrite}>
+            <legend>When should the first message go?</legend>
+            {!willWrite && <p className="dim small">Tick Text or Email above, then choose here.</p>}
+            <label className="check">
+              <input type="radio" name="first" checked={willWrite && first === "now"} onChange={() => setFirst("now")} />
+              <span>
+                <strong>Send it now</strong>
+                <em>{startsNow(board).map((s) => `“${s}”`).join(" and ")} starts as soon as you add them</em>
+              </span>
+            </label>
+            <label className="check">
+              <input
+                type="radio"
+                name="first"
+                checked={willWrite && first === "at"}
+                onChange={() => {
+                  setFirst("at");
+                  if (!firstAt) setFirstAt(suggested());
+                }}
+              />
+              <span>
+                <strong>At a time I choose</strong>
+                <em>The messages after it keep their usual gaps</em>
+              </span>
+            </label>
+            {willWrite && first === "at" && (
+              <input
+                className="whenfield"
+                type="datetime-local"
+                aria-label="Day and time of the first message, in your own time"
+                value={firstAt}
+                min={toField(new Date())}
+                onChange={(e) => setFirstAt(e.target.value)}
+              />
+            )}
+            <label className="check">
+              <input type="radio" name="first" checked={willWrite && first === "none"} onChange={() => setFirst("none")} />
+              <span>
+                <strong>Not yet</strong>
+                <em>Only save them. You start the follow-up yourself, on their page</em>
+              </span>
+            </label>
+          </fieldset>
+        )}
+        {addError && <p className="formerror" role="alert">{addError}</p>}
         <div className="formactions">
-          <button className="btn" onClick={add} disabled={busy || !name.trim()}>
-            Add lead
+          <button className="btn" onClick={add} disabled={busy || saving || !name.trim()}>
+            {saving ? "Saving…" : "Add lead"}
           </button>
           <button className="btn plain" onClick={() => setAdding(false)}>
             Cancel
@@ -641,6 +854,7 @@ function LeadCard({
   busy,
   onMove,
   onDrag,
+  onOpen,
 }: {
   lead: Lead;
   fresh: boolean;
@@ -649,6 +863,7 @@ function LeadCard({
   busy: boolean;
   onMove(leadId: string, stage: string): void;
   onDrag(id: string | null): void;
+  onOpen?(id: string): void;
 }) {
   const email = lead.contact.includes("@");
   return (
@@ -661,11 +876,12 @@ function LeadCard({
         onDrag(lead.id);
       }}
       onDragEnd={() => onDrag(null)}
+      onClick={() => onOpen?.(lead.id)}
     >
       <div className="kcard-top">
         <Avatar name={lead.name} size={34} />
         <div className="kcard-id">
-          <strong>{lead.name}</strong>
+          <OpenLead lead={lead} onOpen={onOpen} />
           {lead.contact ? (
             <span>
               <Icon name={email ? "mail" : "phone"} size={12} /> {lead.contact}
@@ -678,20 +894,51 @@ function LeadCard({
         {lead.sample && <span className="sample">Sample</span>}
       </div>
       <div className="kcard-foot">
-        {lead.consents ? <Consent records={lead.consents} /> : <span />}
+        {lead.consents ? <Consent records={lead.consents} optedOut={lead.optedOut} /> : <span />}
         <span className="dim when">{ago(lead.createdAt)}</span>
       </div>
       {onward && (
         <button
           className="kmove"
           disabled={busy}
-          onClick={() => onMove(lead.id, onward)}
+          onClick={(e) => {
+            e.stopPropagation();
+            onMove(lead.id, onward);
+          }}
         >
           Move to {onward} <Icon name="arrow" size={13} />
         </button>
       )}
     </article>
   );
+}
+
+/** Their name, as the way in to everything on file about them. */
+function OpenLead({ lead, onOpen }: { lead: Lead; onOpen?(id: string): void }) {
+  if (!onOpen) return <strong>{lead.name}</strong>;
+  return (
+    <button
+      className="openlead"
+      onClick={(e) => {
+        // The card around it opens the same lead.
+        e.stopPropagation();
+        onOpen(lead.id);
+      }}
+    >
+      {lead.name}
+    </button>
+  );
+}
+
+/** What adding a lead will do, from what is really set up. */
+function addLeadPromise(board: Board): string {
+  const into = `They go into “${board.stages[0] ?? board.pipeline}”`;
+  // Demo mode has no follow-ups to read, so it promises none.
+  if (!board.starts) return `${into}.`;
+  if (!board.starts.length) return `${into}. You have no follow-up for new leads yet, so nothing is sent on its own.`;
+  const running = board.starts.filter((n) => !board.paused?.includes(n));
+  if (!running.length) return `${into}. Your follow-up for new leads is paused, so nothing is sent until you resume it in Automations.`;
+  return `${into}, and ${running.map((n) => `“${n}”`).join(" and ")} ${running.length > 1 ? "start" : "starts"}.`;
 }
 
 /**
@@ -702,160 +949,16 @@ function LeadCard({
  * table, and the board should say so rather than let someone find out when a
  * message silently refuses.
  */
-function Consent({ records }: { records: ConsentRecord[] }) {
-  // By channel: a lead who agreed to email only was labelled "Texting OK".
-  const granted = new Set(
-    records.filter((r) => r.granted).map((r) => r.channel),
-  );
+function Consent({ records, optedOut }: { records: ConsentRecord[]; optedOut?: boolean }) {
+  // Before anything they agreed to: a lead who replied STOP still read "Text ✓".
+  if (optedOut) return <span className="consent warn">Opted out</span>;
+  const granted = grantedChannels(records);
   if (!granted.size) return <span className="consent none">Call only</span>;
   return (
     <span className="consents">
       {granted.has("sms") && <span className="consent ok">Text ✓</span>}
       {granted.has("email") && <span className="consent ok">Email ✓</span>}
     </span>
-  );
-}
-
-/**
- * What goes out on its own, and to how many people.
- *
- * The reach is the point of this screen. A recurring send is provisioned once
- * and fires months later, and the mistake nobody catches is the audience: a
- * holiday text meant for clients that also reaches every agent in the
- * downline. "Every 25 December · 214 people · Clients" is a sentence an owner
- * can look at and say no to.
- */
-function Schedule({
-  view,
-  error,
-}: {
-  view: ScheduleView | null;
-  error: string;
-}) {
-  if (error) return <div className="ov-note">{error}</div>;
-  if (!view) return <div className="ov-note">Reading the schedule…</div>;
-
-  const followUps = view.followUps ?? [];
-  return (
-    <div className="autoview">
-      <section className="card">
-        <header className="card-head">
-          <h2>
-            <Icon name="bolt" size={16} /> Follow-ups
-          </h2>
-          <span className="dim">{followUps.length} running on their own</span>
-        </header>
-        {followUps.length === 0 ? (
-          <div className="empty">
-            <p>No follow-ups in this build.</p>
-          </div>
-        ) : (
-          <div className="flows">
-            {followUps.map((f) => (
-              <article className="flow" key={f.id}>
-                <div className="flow-top">
-                  <span className={`flow-icon ${f.channel}`}>
-                    <Icon
-                      name={f.channel === "email" ? "mail" : "phone"}
-                      size={16}
-                    />
-                  </span>
-                  <div>
-                    <strong>{f.name}</strong>
-                    <span className="dim">
-                      {f.messages} {f.messages === 1 ? "message" : "messages"}{" "}
-                      over {f.days} {f.days === 1 ? "day" : "days"}
-                      {f.toOwner > 0 &&
-                        ` · ${f.toOwner} alert${f.toOwner === 1 ? "" : "s"} to your phone`}
-                    </span>
-                  </div>
-                </div>
-                <p className="flow-when">
-                  <Icon name="arrow" size={13} /> {f.startsWhen}
-                </p>
-                <div className="flow-stats">
-                  <span>
-                    <strong>{f.running}</strong> in it now
-                  </span>
-                  <span>
-                    <strong>{f.finished}</strong> finished
-                  </span>
-                  {f.stopped > 0 && (
-                    <span>
-                      <strong>{f.stopped}</strong> stopped
-                    </span>
-                  )}
-                </div>
-              </article>
-            ))}
-          </div>
-        )}
-      </section>
-
-      <div className="ov-grid two">
-        <section className="card">
-          <header className="card-head">
-            <h2>
-              <Icon name="calendar" size={16} /> Sends that come round
-            </h2>
-          </header>
-          {view.sends.length === 0 && (
-            <div className="empty">
-              <p>
-                Nothing on a calendar — no birthday, holiday or yearly sends in
-                this build.
-              </p>
-            </div>
-          )}
-          <ul className="rows">
-            {view.sends.map((send) => (
-              <li key={send.id}>
-                <div>
-                  <strong>{send.name}</strong>
-                  <span className="dim">
-                    {send.when} ·{" "}
-                    {send.timezone.split("/").pop()?.replace(/_/g, " ")} ·
-                    starts “{send.sequence}”
-                  </span>
-                </div>
-                {send.audience ? (
-                  <span className="consent ok">
-                    {send.audience} · {send.reach}
-                  </span>
-                ) : (
-                  // Said loudly on purpose. No group named means every contact,
-                  // and for a business with a downline that is the owner's own
-                  // agents.
-                  <span className="consent warn">Everyone · {send.reach}</span>
-                )}
-              </li>
-            ))}
-          </ul>
-        </section>
-
-        <section className="card">
-          <header className="card-head">
-            <h2>
-              <Icon name="users" size={16} /> Groups
-            </h2>
-          </header>
-          {view.groups.length === 0 && <p className="dim">No groups yet.</p>}
-          <ul className="rows">
-            {view.groups.map((group) => (
-              <li key={group.id}>
-                <div>
-                  <strong>{group.name}</strong>
-                  <span className="dim">{group.means}</span>
-                </div>
-                <span className="pill">
-                  {group.size} {group.size === 1 ? "person" : "people"}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      </div>
-    </div>
   );
 }
 
@@ -878,7 +981,86 @@ function offPipelineLabel(lead: Lead, fields: { key: string; label: string; kind
  * level or states changed, needs somewhere to correct it. Not in the
  * conversation screen: the coach brief keeps what Sage knows out of the chat.
  */
-function ProfilePage() {
+/**
+ * Text alerts to the agent's own phone, switched on by the agent with the
+ * consent box. Monabright AI sends these to its own users, so the box names
+ * Monabright AI LLC and links its website policies.
+ */
+function AlertsCard({ sessionId }: { sessionId: string }) {
+  const [settings, setSettings] = useState<AlertSettings | null>(null);
+  const [phone, setPhone] = useState("");
+  const [agree, setAgree] = useState(false);
+  const [quiet, setQuiet] = useState(true);
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api
+      .alerts(sessionId)
+      .then((s) => {
+        setSettings(s);
+        setPhone(s.phone);
+        setAgree(s.enabled && s.consented && !s.optedOut);
+        setQuiet(s.quietHours);
+      })
+      .catch((e: Error) => setNote(e.message));
+  }, [sessionId]);
+
+  if (!settings) return note ? <div className="ov-note">{note}</div> : null;
+  const on = settings.enabled && settings.consented && !settings.optedOut;
+
+  async function save(consent: boolean) {
+    setBusy(true);
+    setNote("");
+    try {
+      const s = await api.saveAlerts(sessionId, { phone, consent, quietHours: quiet });
+      setSettings(s);
+      setNote(consent ? "Text alerts are on." : "Text alerts are off.");
+    } catch (e) {
+      setNote((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="card" style={{ maxWidth: 640, marginTop: 16 }}>
+      <h3 style={{ marginTop: 0 }}>Text alerts to your phone</h3>
+      <p className="hint">
+        A text when a lead replies or a meeting needs you. {on ? "Currently on." : settings.optedOut ? "Off: you replied STOP." : "Currently off."}
+      </p>
+      <label style={{ display: "block", margin: "10px 0" }}>
+        <span className="hint">Your mobile number</span>
+        <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="(555) 555-5555" style={{ display: "block", width: "100%" }} />
+      </label>
+      <label style={{ display: "flex", gap: 8, alignItems: "center", margin: "6px 0" }}>
+        <input type="checkbox" checked={quiet} onChange={(e) => setQuiet(e.target.checked)} />
+        <span>Hold alerts between 9 pm and 8 am</span>
+      </label>
+      <label style={{ display: "flex", gap: 8, alignItems: "flex-start", margin: "10px 0" }}>
+        <input type="checkbox" checked={agree} onChange={(e) => setAgree(e.target.checked)} style={{ marginTop: 3 }} />
+        <span style={{ fontSize: 13 }}>
+          {settings.consentText}{" "}
+          <a href={settings.termsUrl} target="_blank" rel="noreferrer">Terms</a> ·{" "}
+          <a href={settings.privacyUrl} target="_blank" rel="noreferrer">Privacy Policy</a>
+        </span>
+      </label>
+      <div style={{ display: "flex", gap: 10 }}>
+        <button className="btn" disabled={busy || !agree} onClick={() => save(true)}>
+          {on ? "Save" : "Turn on text alerts"}
+        </button>
+        {on && (
+          <button className="linkish" disabled={busy} onClick={() => save(false)}>
+            Turn off
+          </button>
+        )}
+      </div>
+      {note && <p className="hasconsent" style={{ marginTop: 10 }}>{note}</p>}
+    </section>
+  );
+}
+
+function ProfilePage({ sessionId }: { sessionId?: string }) {
   const [profile, setProfile] = useState<AgentProfile | null>(null);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
@@ -903,6 +1085,7 @@ function ProfilePage() {
         }}
       />
       {saved && <p className="hasconsent" style={{ marginTop: 10 }}>Saved. Sage will use this from your next message.</p>}
+      {sessionId && <AlertsCard sessionId={sessionId} />}
     </section>
   );
 }

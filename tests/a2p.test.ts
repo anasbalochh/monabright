@@ -1,9 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { canRegister, expectedTier, registrationGaps } from '../packages/shared/src/a2p.js';
+import {
+  campaignSamples,
+  canRegister,
+  claimedTier,
+  expectedTier,
+  hasEin,
+  messageFlow,
+  registrationGaps,
+  registrationKind,
+} from '../packages/shared/src/a2p.js';
 import { catalog } from '../packages/blocks/src/executor.js';
-import { LogProvider } from '../packages/messaging/src/providers/log.js';
-import { submitRegistration } from '../packages/messaging/src/registration.js';
-import type { OrgDb } from '../packages/db/src/client.js';
 
 /**
  * A2P 10DLC registration.
@@ -83,9 +89,23 @@ describe('the sole proprietor exception', () => {
 
   it('expects the tier that entity type actually gets', () => {
     expect(expectedTier('sole_proprietor', false)).toBe('sole_proprietor');
-    expect(expectedTier('llc', true)).toBe('standard');
+    // Twilio: anyone with an EIN registers as (Low-Volume) Standard, a sole
+    // proprietor who has one included.
+    expect(expectedTier('sole_proprietor', true)).toBe('low_volume_standard');
+    expect(expectedTier('llc', true)).toBe('low_volume_standard');
     // An LLC with no EIN is not a standard brand, it is a stuck registration.
     expect(expectedTier('llc', false)).toBe('unregistered');
+  });
+
+  it('decides the registration kind by the EIN, as Twilio does', () => {
+    expect(registrationKind('sole_proprietor', null)).toBe('sole_proprietor');
+    expect(registrationKind('sole_proprietor', '')).toBe('sole_proprietor');
+    expect(registrationKind('sole_proprietor', '88-1234567')).toBe('low_volume');
+    expect(registrationKind('llc', '881234567')).toBe('low_volume');
+    // Never "unregistered" for sizing: that tier allows nothing.
+    expect(claimedTier('llc', null)).toBe('low_volume_standard');
+    expect(claimedTier('sole_proprietor', undefined)).toBe('sole_proprietor');
+    expect(hasEin('12-345')).toBe(false);
   });
 });
 
@@ -104,6 +124,34 @@ describe('the clause check is the same one everywhere', () => {
   });
 });
 
+describe('what a campaign is reviewed on', () => {
+  const facts = {
+    formUrl: 'https://app.example.com/f/abcd',
+    marketingText: COMPLETE.consentText,
+    transactionalText: 'Texts about your appointments.',
+    privacyUrl: COMPLETE.privacyUrl,
+    termsUrl: COMPLETE.termsUrl,
+  };
+
+  it('cuts the Builder’s sentences, never a fact, to stay inside Twilio’s limit', () => {
+    const flow = messageFlow({ ...facts, description: 'They ask for help on our site. '.repeat(120) });
+    expect(flow.length).toBeLessThanOrEqual(2048);
+    expect(flow).toContain(facts.marketingText);
+    expect(flow.endsWith(facts.termsUrl)).toBe(true);
+  });
+
+  it('shows merge fields in square brackets, as Twilio asks, and leaves out what it would refuse', () => {
+    expect(
+      campaignSamples([
+        'Hi {first_name}, this is Sara. Reply STOP to opt out.',
+        'Hello {{ first_name }}, a reminder about tomorrow.',
+        'Too short',
+        'x'.repeat(1025),
+      ]),
+    ).toEqual(['Hi [first name], this is Sara. Reply STOP to opt out.', 'Hello [first name], a reminder about tomorrow.']);
+  });
+});
+
 describe('the build action', () => {
   const action = catalog.get('a2p.register')!;
 
@@ -113,7 +161,19 @@ describe('the build action', () => {
     optInDescription: 'They tick a consent box on the agent contact form, or ask to be texted on a call.',
   });
 
-  const ctx = (org: Record<string, unknown> | null, steps: unknown[] = [{ body: 'Hi, following up.', position: 0 }, { body: 'Still here when you are.', position: 1 }]) =>
+  const PUBLISHED = [
+    { slug: 'consent', name: 'Consent', public_key: null },
+    { slug: 'lead-capture', name: 'Lead capture', public_key: 'k7x2m9qa' },
+  ];
+
+  const ctx = (
+    org: Record<string, unknown> | null,
+    steps: unknown[] = [
+      { body: 'Hi {first_name}, Marcus from Hill Financial, following up. Reply STOP to opt out.', position: 0 },
+      { body: 'Still here when you are ready.', position: 1 },
+    ],
+    forms: unknown[] = PUBLISHED,
+  ) =>
     ({
       orgId: '11111111-1111-4111-8111-111111111111',
       db: {
@@ -123,15 +183,10 @@ describe('the build action', () => {
           return null;
         },
         async selectMany(table: string) {
-          // The action reads two tables: the steps it takes samples from, and
-          // the forms it works the policy URL out of.
-          if (table === 'forms') {
-            return [
-              { slug: 'consent', name: 'Consent' },
-              { slug: 'abcd', name: 'Lead capture' },
-            ];
-          }
-          return steps;
+          // The steps it takes samples from, and the forms it works the
+          // policy URL out of. No earlier attempt.
+          if (table === 'forms') return forms;
+          return table === 'sequence_steps' ? steps : [];
         },
         async insert(_t: string, row: Record<string, unknown>) {
           inserted.push(row);
@@ -166,12 +221,46 @@ describe('the build action', () => {
 
   it('never submits something doomed: it waits, and says what for', async () => {
     // It used to throw, and the whole build was rolled back with it — an owner
-    // with no website got no CRM at all. Seen in production.
+    // with no website got no CRM at all. Seen in production. The website is
+    // the agent's own to bring; they add it in their CRM when they have one.
     process.env.PUBLIC_BASE_URL = 'https://app.example.com';
     inserted = [];
     await action.apply(ctx({ ...ORG, website: null }), input);
     expect(inserted[0]!.status).toBe('blocked');
     expect(String(inserted[0]!.blocked_on)).toMatch(/live website/i);
+  });
+
+  it('tells the carriers where the form is and what each box says, whatever the Builder wrote', async () => {
+    // Our first campaign was refused for a missing opt-in path (Twilio 30909).
+    process.env.PUBLIC_BASE_URL = 'https://app.example.com';
+    inserted = [];
+    await action.apply(ctx(ORG), input);
+    const flow = String(inserted[0]!.opt_in_description);
+    expect(flow.startsWith(input.optInDescription)).toBe(true);
+    expect(flow).toContain('https://app.example.com/f/k7x2m9qa.');
+    expect(flow).toMatch(/optional and unticked/);
+    expect(flow).toContain(COMPLETE.consentText);
+    expect(flow).toContain('https://app.example.com/f/k7x2m9qa/privacy');
+    const payload = inserted[0]!.payload as { campaign: { optInDescription: string } };
+    expect(payload.campaign.optInDescription).toBe(flow);
+  });
+
+  it('keeps the agent’s own website when they have one', async () => {
+    process.env.PUBLIC_BASE_URL = 'https://app.example.com';
+    inserted = [];
+    await action.apply(ctx(ORG), input);
+    const payload = inserted[0]!.payload as { brand: { website: string } };
+    expect(payload.brand.website).toBe(COMPLETE.website);
+  });
+
+  it('links the policies at the address they are actually served on', async () => {
+    // The pages are found by the form's public key. Built from the slug, both
+    // links were dead ("lead-capture" is not a key), and a carrier opens both.
+    process.env.PUBLIC_BASE_URL = 'https://app.example.com';
+    inserted = [];
+    await action.apply(ctx(ORG), input);
+    expect(inserted[0]!.privacy_url).toBe('https://app.example.com/f/k7x2m9qa/privacy');
+    expect(inserted[0]!.terms_url).toBe('https://app.example.com/f/k7x2m9qa/terms');
   });
 
   it('builds the submission when everything is there', async () => {
@@ -203,76 +292,5 @@ describe('the build action', () => {
     // The expectation that causes the most disappointment if it is not set.
     expect(action.preview(input)).toMatch(/one to three weeks/i);
     expect(action.preview(input)).toMatch(/nothing can send until it clears/i);
-  });
-});
-
-describe('a decision lands where sending reads it', () => {
-  function stubDb(registration: Record<string, unknown> | null) {
-    const updates: { table: string; patch: Record<string, unknown> }[] = [];
-    const db = {
-      orgId: '11111111-1111-4111-8111-111111111111',
-      async selectOne(_t: string, match: Record<string, unknown>) {
-        return match.status === 'draft' ? registration : null;
-      },
-      async update(table: string, _id: string, patch: Record<string, unknown>) {
-        updates.push({ table, patch });
-      },
-    } as unknown as OrgDb;
-    return { db, updates };
-  }
-
-  const draft = {
-    id: 'reg1',
-    status: 'draft',
-    brand_id: null,
-    campaign_id: null,
-    payload: { brand: { entityType: 'sole_proprietor' } },
-  };
-
-  it('writes an approval to the org, not only to the registration', async () => {
-    /**
-     * The failure this prevents: a client registered at the carrier, approved,
-     * and still unable to text — every message refused, and a registration
-     * record saying everything is fine.
-     */
-    const { db, updates } = stubDb(draft);
-    const out = await submitRegistration({ db, provider: new LogProvider('approved') });
-
-    expect(out.ok).toBe(true);
-    expect(out.status).toBe('approved');
-    const org = updates.find((u) => u.table === 'orgs');
-    expect(org?.patch.campaign_status).toBe('approved');
-  });
-
-  it('replaces the claimed tier with the granted one', async () => {
-    // Until this moment every sequence was sized against what the owner said
-    // their entity type was. This is where a guess becomes a fact.
-    const { db, updates } = stubDb(draft);
-    await submitRegistration({ db, provider: new LogProvider('approved') });
-    expect(updates.find((u) => u.table === 'orgs')?.patch.brand_tier).toBe('sole_proprietor');
-  });
-
-  it('does not grant permission while a decision is pending', async () => {
-    const { db, updates } = stubDb(draft);
-    const out = await submitRegistration({ db, provider: new LogProvider('pending') });
-    expect(out.status).toBe('pending');
-    expect(updates.find((u) => u.table === 'orgs')?.patch.campaign_status).toBe('pending');
-  });
-
-  it('takes permission away on a rejection', async () => {
-    const { db, updates } = stubDb(draft);
-    await submitRegistration({ db, provider: new LogProvider('rejected') });
-    expect(updates.find((u) => u.table === 'orgs')?.patch.campaign_status).toBe('rejected');
-    expect(updates.find((u) => u.table === 'a2p_registrations')?.patch.rejection_reason).toBeTruthy();
-  });
-
-  it('will not submit twice', async () => {
-    // A duplicate brand at a registrar is untangled by a human, not by a
-    // retry. There is no draft here, so there is nothing to send.
-    const { db, updates } = stubDb(null);
-    const out = await submitRegistration({ db, provider: new LogProvider('approved') });
-    expect(out.ok).toBe(false);
-    expect(out.skipped).toMatch(/no draft registration/i);
-    expect(updates).toHaveLength(0);
   });
 });

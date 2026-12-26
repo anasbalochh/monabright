@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { handle } from './routes.js';
+import { handle, unexpectedReply } from './routes.js';
 
 /**
  * The whole server, as one serverless function.
@@ -66,13 +66,16 @@ export default async function vercel(
       try {
         body = JSON.parse(raw || '{}');
       } catch {
-        // The one-click unsubscribe an inbox provider makes is form-encoded,
-        // and it must still land. Nothing else takes a non-JSON body.
-        if (!path.startsWith('/u/')) {
+        // Form-encoded: Twilio's webhooks, and the one-click unsubscribe an
+        // inbox provider makes. Nothing else takes a non-JSON body.
+        if (path.startsWith('/api/twilio/')) {
+          body = Object.fromEntries(new URLSearchParams(raw));
+        } else if (path.startsWith('/u/')) {
+          body = {};
+        } else {
           send(res, 400, { error: 'Body must be JSON' });
           return;
         }
-        body = {};
       }
     }
   }
@@ -112,6 +115,12 @@ export default async function vercel(
       return;
     }
 
+    if (reply.bytes) {
+      res.writeHead(reply.status, { 'content-length': String(reply.bytes.byteLength), ...(reply.headers ?? {}) });
+      res.end(Buffer.from(reply.bytes));
+      return;
+    }
+
     if (reply.text !== undefined) {
       res.writeHead(reply.status, { 'content-type': 'text/html; charset=utf-8', ...(reply.headers ?? {}) });
       res.end(reply.text);
@@ -120,17 +129,12 @@ export default async function vercel(
 
     send(res, reply.status, reply.body);
   } catch (err) {
-    /**
-     * The message is kept, not swallowed.
-     *
-     * A missing key or an unreachable database surfaces here, and these
-     * responses are read by whoever is deploying rather than by a customer.
-     * "Something went wrong" costs an afternoon; "Missing required env var:
-     * SUPABASE_URL" costs a minute.
-     */
-    const message = err instanceof Error ? err.message : String(err);
-    console.error(`${req.method} ${path} failed:`, message);
-    send(res, 500, { error: message });
+    // A missing key is named by /api/ready, and everything else by the log.
+    const reply = unexpectedReply(req.method, path, err);
+    if (reply.text !== undefined) {
+      res.writeHead(reply.status, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(reply.text);
+    } else send(res, reply.status, reply.body);
   }
 }
 

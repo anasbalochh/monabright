@@ -1,7 +1,7 @@
 import { withOrg } from '@monabright/db';
 import { planBuild, runCoachTurn, type DiagnosisDraft } from '@monabright/agents';
 import { applyPlan } from '@monabright/blocks';
-import type { BuildPlan, Diagnosis } from '@monabright/shared';
+import { claimedTier, type BuildPlan, type Diagnosis } from '@monabright/shared';
 import type { Session } from './sessions.js';
 import { coachAccount, remember } from './profile.js';
 
@@ -58,7 +58,9 @@ async function ensureLiveOrg(orgId: string): Promise<void> {
  */
 export async function syncLiveOrg(session: Session, diagnosis: Diagnosis): Promise<void> {
   const b = diagnosis.business;
-  const tier = b.entityType === 'sole_proprietor' ? 'sole_proprietor' : 'standard';
+  // Twilio's rule: no EIN is a Sole Proprietor brand; anyone with one,
+  // including a sole proprietor who has one, is Low-Volume Standard.
+  const tier = claimedTier(b.entityType, b.ein);
   await withOrg(session.orgId, (db) =>
     db.update('orgs', session.orgId, {
       name: b.legalName,
@@ -79,14 +81,26 @@ export async function syncLiveOrg(session: Session, diagnosis: Diagnosis): Promi
   );
 }
 
+/**
+ * One turn of the conversation with Sage.
+ *
+ * With `overlap`, the turn's memory is saved while the caller goes on (it
+ * makes her voice), and `remembered` is that save: the caller must await it
+ * before the request ends, or a serverless host may stop before it is done.
+ * Without it the memory is saved before this returns, as it always was.
+ */
 export async function liveTurn(
   session: Session,
   draft: DiagnosisDraft,
-): Promise<{ reply: string; runId: string }> {
-  await ensureLiveOrg(session.orgId);
-  // The agent, across every conversation: profile, names, memory. Only for a
-  // signed-in agent — an anonymous conversation has no account to remember.
-  const account = session.owner ? await coachAccount(session.orgId, session.owner, session.id) : undefined;
+  opts: { overlap?: boolean } = {},
+): Promise<{ reply: string; runId: string; remembered: Promise<void> }> {
+  // Independent reads, so at once: whether the org exists, and the agent
+  // across every conversation (profile, names, memory). The account only for
+  // a signed-in agent — an anonymous conversation has no account to remember.
+  const [, account] = await Promise.all([
+    ensureLiveOrg(session.orgId),
+    session.owner ? coachAccount(session.orgId, session.owner, session.id) : undefined,
+  ]);
   const result = await withOrg(session.orgId, async (db) =>
     runCoachTurn(
       { db, orgId: session.orgId, channel: session.channel, account },
@@ -94,23 +108,22 @@ export async function liveTurn(
       session.history.map((t) => ({ role: t.role, content: t.content })),
     ),
   );
-  if (session.owner) {
-    // Remembered after every turn rather than at the end: a conversation
-    // simply stops when the agent closes the tab, and there is no "end".
-    try {
-      await remember(
+  // Remembered after every turn rather than at the end: a conversation
+  // simply stops when the agent closes the tab, and there is no "end".
+  const remembered = session.owner
+    ? remember(
         session.orgId,
         session.owner,
         session.id,
         session.createdAt,
         [...session.history, { role: 'assistant' as const, content: result.text }].map((t) => ({ role: t.role, content: t.content })),
         draft.get(),
-      );
-    } catch (err) {
-      console.error('could not remember the conversation:', err instanceof Error ? err.message : err);
-    }
-  }
-  return { reply: result.text, runId: result.runId };
+      ).catch((err) => {
+        console.error('could not remember the conversation:', err instanceof Error ? err.message : err);
+      })
+    : Promise.resolve();
+  if (!opts.overlap) await remembered;
+  return { reply: result.text, runId: result.runId, remembered };
 }
 
 export async function livePlan(
@@ -153,15 +166,20 @@ export async function liveApply(session: Session, plan: BuildPlan) {
 }
 
 /**
- * What the owner's texts are waiting on, if anything.
+ * Whether the owner's texts are waiting, and what on, if we know.
  *
  * A registration that could not be submitted is saved as blocked rather than
  * failing the build (see a2p.register), so the build screen has to say so —
- * otherwise "Built." reads as "texts are going out", and they are not.
+ * otherwise "Built." reads as "texts are going out", and they are not. Nor
+ * are they when no registration was made at all.
  */
-export async function registrationHold(orgId: string): Promise<string | null> {
-  const row = await withOrg(orgId, (db) =>
-    db.selectOne<{ blocked_on: string | null }>('a2p_registrations', { status: 'blocked' }),
-  );
-  return row?.blocked_on ?? null;
+export async function registrationHold(orgId: string): Promise<{ textsWait: boolean; onHold: string | null }> {
+  return withOrg(orgId, async (db) => {
+    const [org, blocked] = await Promise.all([
+      db.selectOne<{ campaign_status: string | null }>('orgs', { id: orgId }),
+      db.selectMany<{ blocked_on: string | null; created_at: string }>('a2p_registrations', { status: 'blocked' }),
+    ]);
+    const latest = [...blocked].sort((a, b) => b.created_at.localeCompare(a.created_at))[0];
+    return { textsWait: org?.campaign_status !== 'approved', onHold: latest?.blocked_on ?? null };
+  });
 }

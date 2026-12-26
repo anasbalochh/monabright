@@ -108,8 +108,8 @@ describe('the Coach surface', () => {
       diagnosis: { ...view.draft, business: { ...view.draft.business, state: 'TEXAS', email: 'nope' } },
     });
     expect(result.ok).toBe(false);
-    expect(result.problems.join(' ')).toMatch(/business\.state/);
-    expect(result.problems.join(' ')).toMatch(/business\.email/);
+    expect(result.problems.join(' ')).toMatch(/state as two letters/);
+    expect(result.problems.join(' ')).toMatch(/your email address/);
   });
 
   it('plans a build the catalog accepts, with consent ordered before anything that sends', async () => {

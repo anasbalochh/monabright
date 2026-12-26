@@ -1,3 +1,4 @@
+import { compliantConsent } from '@monabright/shared';
 import { createClient } from '@supabase/supabase-js';
 
 /**
@@ -48,6 +49,7 @@ interface FormRow {
 }
 
 interface OrgRow {
+  name: string | null;
   legal_name: string | null;
   contact_email: string | null;
   contact_phone: string | null;
@@ -60,7 +62,10 @@ export interface PublicForm {
   key: string;
   name: string;
   fields: { key: string; label: string; required: boolean }[];
+  /** The wording beside the marketing box. */
   consentText: string;
+  /** The wording beside the box for the lead's own enquiry and appointments. */
+  transactionalText: string;
   /** The publisher, for the form header and the policy pages. */
   business: {
     legalName: string;
@@ -93,10 +98,13 @@ export async function publicFormByKey(key: string): Promise<PublicForm | null> {
 
   const { data: orgData } = await admin()
     .from('orgs')
-    .select('legal_name, contact_email, contact_phone, state')
+    .select('name, legal_name, contact_email, contact_phone, state')
     .eq('id', form.org_id)
     .maybeSingle();
   const org = orgData as unknown as OrgRow | null;
+  // The name they signed up with, until the legal one is on file: a policy
+  // page that says "this business" is one a carrier turns down.
+  const publisher = org?.legal_name || org?.name || '';
 
   /**
    * The wording shown beside the boxes comes from the consent record, not from
@@ -109,13 +117,20 @@ export async function publicFormByKey(key: string): Promise<PublicForm | null> {
    */
   const { data: consentData } = await admin()
     .from('forms')
-    .select('consent_text')
+    .select('consent_text, transactional_text')
     .eq('org_id', form.org_id)
     .eq('slug', 'consent')
     .maybeSingle();
-  const consentForm = consentData as unknown as { consent_text: string } | null;
+  const consentForm = consentData as unknown as {
+    consent_text: string;
+    transactional_text: string | null;
+  } | null;
 
   const consentText = consentForm?.consent_text ?? form.consent_text ?? '';
+  // Consent switched on before the second box kept its own wording: the same
+  // compliant text code writes for it now, in the business's own name.
+  const transactionalText =
+    consentForm?.transactional_text ?? compliantConsent(publisher).transactionalText;
 
   return {
     orgId: form.org_id,
@@ -130,8 +145,9 @@ export async function publicFormByKey(key: string): Promise<PublicForm | null> {
         }))
       : [],
     consentText,
+    transactionalText,
     business: {
-      legalName: org?.legal_name ?? 'this business',
+      legalName: publisher || 'this business',
       email: org?.contact_email ?? '',
       phone: org?.contact_phone ?? '',
       state: org?.state ?? '',
@@ -179,7 +195,8 @@ export async function submitPublicLead(
       kind,
       granted: value(`consent_${kind}`) === 'yes',
       source: `form:${form.key}`,
-      textShown: form.consentText,
+      // The wording beside the box this row is for, not the other one.
+      textShown: kind === 'marketing' ? form.consentText : form.transactionalText,
       at,
     })),
   );

@@ -73,6 +73,16 @@ describe('filling a template in', () => {
     expect(steps.some((s) => /\{\{/.test(s.body))).toBe(false);
   });
 
+  it('an agent whose business is their own name is named once, not "Charles with Charles"', () => {
+    for (const t of SEQUENCE_TEMPLATES) {
+      for (const [channel] of channels(t)) {
+        for (const step of expandTemplate(t.id, channel, { owner: 'Charles', business: 'Charles' })!) {
+          expect(step.body).not.toMatch(/Charles with Charles|Charles\nCharles/);
+        }
+      }
+    }
+  });
+
   it('says so when a template has no version for the channel', () => {
     expect(expandTemplate('nope', 'sms', { owner: 'a', business: 'b' })).toBeNull();
   });
@@ -134,6 +144,38 @@ describe('owner alerts have somewhere to go', () => {
     });
     const notify = accepted.actions.find((a: any) => a.actionId === 'notify.enable');
     expect(notify?.input.phone).toBe('201-555-0177');
+  });
+
+  /**
+   * Seen on 2026-12-22: a new account, no phone given at sign-up. The new
+   * lead follow-up kept its "call them today" alert to the owner, the build
+   * refused it for want of notification settings and rolled everything back,
+   * and the CRM was built again without any follow-up. Leads were added and
+   * nothing was ever sent.
+   */
+  it('with no phone for the owner, the alert steps are left out and the follow-up still builds', async () => {
+    const { submitPlanTool } = await import('../packages/agents/src/builder.js');
+    const { catalog } = await import('../packages/blocks/src/index.js');
+    const requested = { pipelines: [], sequences: [{ name: 'New Lead Follow-up', channel: 'sms' as const, stepCount: 5 }], forms: [], dashboards: [], modules: [], trackTeam: false, customFields: [] };
+    let accepted: any = null;
+    const out = (await submitPlanTool((p) => (accepted = p), requested, 'MMMM', [], 'Sara Ibrahim', '').run({
+      actions: [
+        { actionId: 'consent.enable', input: {} },
+        { actionId: 'sequence.create', input: { name: 'New Lead Follow-up', channel: 'sms', template: 'new_lead' } },
+      ],
+    })) as { accepted: boolean; problems?: string[] };
+    expect(out.problems).toBeUndefined();
+    expect(out.accepted).toBe(true);
+    const seq = accepted.actions.find((a: any) => a.actionId === 'sequence.create').input;
+    expect(seq.steps.length).toBeGreaterThan(0);
+    expect(seq.steps.every((s: any) => s.audience !== 'owner')).toBe(true);
+    // The template's own timeline is kept: the alert's wait moves to the next message.
+    const full = expandTemplate('new_lead', 'sms', { owner: 'Sara', business: 'MMMM' })!;
+    const total = (steps: { waitHours: number }[]) => steps.reduce((h, s) => h + s.waitHours, 0);
+    expect(total(seq.steps)).toBe(total(full));
+    expect(accepted.actions.some((a: any) => a.actionId === 'notify.enable')).toBe(false);
+    // And the plan as a whole still resolves: nothing in it needs settings it lacks.
+    expect(catalog.resolve(accepted).ok).toBe(true);
   });
 });
 

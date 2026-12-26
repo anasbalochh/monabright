@@ -1,5 +1,5 @@
 import type { DiagnosisDraft } from '@monabright/agents';
-import { LIMITS, segmentCount } from '@monabright/shared';
+import { LIMITS, claimedTier, segmentCount } from '@monabright/shared';
 
 /**
  * The scripted Coach.
@@ -681,8 +681,8 @@ const STEPS: Step[] = [
       if (!url && !saidNo) {
         return again(
           'If you have one, what is the address — and if not, just say no. Carriers ' +
-            'want a live site before they approve texting, so I will build you a ' +
-            'simple page rather than let it hold you up.',
+            'want a live site before they approve texting. The rest can be built ' +
+            'without it, and you can add it later.',
         );
       }
 
@@ -774,7 +774,7 @@ export function scriptedTurn(
  */
 function finalise(draft: DiagnosisDraft): void {
   const d = draft.get() as Record<string, any>;
-  const tier = d.business?.entityType === 'sole_proprietor' ? 'sole_proprietor' : 'standard';
+  const tier = claimedTier(d.business?.entityType, d.business?.ein);
   const perDay = Math.max(1, Math.round((d.leadFlow?.monthlyVolume ?? 40) / 30));
   const bodies = SMS_STEPS.map((s) => s.body);
   const perContact = bodies.reduce((n, b) => n + segmentCount(b), 0);
@@ -823,9 +823,9 @@ function closingRemark(draft: DiagnosisDraft): string {
   ];
   if (noSite) {
     lines.push(
-      'One practical note. Registering you for business texting needs a live website on ' +
-        'your own domain with a privacy policy on it. You do not have one, so I have put ' +
-        'a simple one-page site in the build. It is a requirement, not an upsell.',
+      'One practical note. Registering you for business texting needs a live website of ' +
+        'your own, and you do not have one yet. Everything else gets built now; your texts ' +
+        'start once you add the website and the carriers approve it.',
     );
   }
   lines.push('Open your summary, correct anything I got wrong, and I will show you the build.');

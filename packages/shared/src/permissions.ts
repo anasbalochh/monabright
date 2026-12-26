@@ -26,8 +26,6 @@ export type Capability =
   | 'build'
   /** Edit sequences and consent wording. Carrier-visible. */
   | 'edit_messaging'
-  /** Connect the WFG back office. Touches an agent's whole book. */
-  | 'connect_data_source'
   /** Invite and remove people, change roles. */
   | 'manage_members'
   /** Billing, and deleting the org. */
@@ -39,13 +37,12 @@ const MATRIX: Record<Role, Capability[]> = {
     'work_leads',
     'build',
     'edit_messaging',
-    'connect_data_source',
     'manage_members',
     'manage_billing',
   ],
   // Everything operational, but not the company's money and not the ability
   // to remove the owner.
-  admin: ['read', 'work_leads', 'build', 'edit_messaging', 'connect_data_source', 'manage_members'],
+  admin: ['read', 'work_leads', 'build', 'edit_messaging', 'manage_members'],
   // A producer working their leads. Deliberately cannot rebuild the CRM or
   // edit the messages that go out under the business's own registration.
   member: ['read', 'work_leads'],

@@ -48,7 +48,7 @@ export async function resolveSegment(
   db: OrgDb,
   filters: SegmentFilters,
 ): Promise<string[]> {
-  const contacts = await db.selectMany<ContactRow>('contacts', {});
+  const contacts = await db.selectAll<ContactRow>('contacts', {});
   let ids = contacts.map((c) => c.id);
 
   if (filters.stage) {
@@ -71,7 +71,7 @@ export async function resolveSegment(
       return [];
     }
 
-    const opportunities = await db.selectMany<OpportunityRow>('opportunities', {});
+    const opportunities = await db.selectAll<OpportunityRow>('opportunities', {});
     const atStage = new Set(
       opportunities.filter((o) => wanted.has(o.stage_id)).map((o) => o.contact_id),
     );

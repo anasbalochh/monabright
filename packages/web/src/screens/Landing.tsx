@@ -31,6 +31,12 @@ export function Landing({
   return (
     <div className="hero">
       <div className="hero-inner">
+        {/* First, and it stays in sight: below the buttons it was under the fold. */}
+        {error && (
+          <p className="formerror top" role="alert">
+            {error}
+          </p>
+        )}
         <button
           className="orbcall"
           onClick={() => onStart(true)}
@@ -58,8 +64,6 @@ export function Landing({
             </button>
           )}
         </div>
-
-        {error && <p className="err">{error}</p>}
 
         <ol className="how">
           <li>

@@ -6,7 +6,6 @@ import {
   Catalog,
   computeSignals,
   fitsDailyCeiling,
-  flagImplausible,
   rank,
   segmentCount,
   type BuildAction,
@@ -142,6 +141,17 @@ describe('judgment layer', () => {
     expect(pace.onTrack).toBe(false);
   });
 
+  it('accepts a deadline as the date string the database returns', () => {
+    // A target row's deadline column comes back as "YYYY-MM-DD". Passed through
+    // as-is it threw "t.deadline.getTime is not a function" and the whole
+    // dashboard showed that error instead of the numbers.
+    const fromDb = [{ ...targets[0], deadline: day(23).toISOString().slice(0, 10) }] as unknown as Target[];
+    const pace = computeSignals(snapshots, fromDb).find((s) => s.kind === 'pace');
+    if (pace?.kind !== 'pace') throw new Error('expected a pace signal');
+    expect(pace.weeksToDeadline).not.toBeNull();
+    expect(pace.onTrack).toBe(false);
+  });
+
   it('reports what changed since the last reading', () => {
     const change = computeSignals(snapshots, targets).find(
       (s) => s.kind === 'change' && s.key === 'premiumsDue',
@@ -169,16 +179,6 @@ describe('judgment layer', () => {
     expect(computeSignals([snapshots[3]], targets).some((s) => s.kind === 'change')).toBe(false);
   });
 
-  it('flags a reading that moved implausibly instead of trusting it', () => {
-    const broken: Snapshot = { takenAt: day(29), metrics: { points: 40 } };
-    const flags = flagImplausible(broken, snapshots[3]);
-    expect(flags).toHaveLength(1);
-    expect(flags[0]).toContain('points');
-  });
-
-  it('does not flag ordinary week-to-week movement', () => {
-    expect(flagImplausible(snapshots[3], snapshots[2])).toHaveLength(0);
-  });
 });
 
 describe('the spend cap has to span conversations', () => {

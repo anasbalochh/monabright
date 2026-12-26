@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ceStatusOf } from '../packages/web/server/crm.js';
 import { handle } from '../packages/web/server/routes.js';
 
 /**
@@ -59,5 +60,26 @@ describe('the roster and the dashboard are live-only', () => {
     // 409 is the live-mode guard, which comes first; what matters is that an
     // empty body never reaches the database as a reading of nothing.
     expect([400, 409]).toContain(reply.status);
+  });
+});
+
+describe('CE status is worked out from the due date when it is read', () => {
+  const now = new Date('2026-12-18T15:00:00Z');
+
+  it('moves on as the date comes closer, without anybody saving the person again', () => {
+    expect(ceStatusOf('2027-06-01', now)).toBe('current');
+    expect(ceStatusOf('2027-01-15', now)).toBe('due_soon');
+    expect(ceStatusOf('2026-12-18', now)).toBe('due_soon');
+    expect(ceStatusOf('2026-12-17', now)).toBe('overdue');
+  });
+
+  it('turns due soon at sixty days, like the database', () => {
+    expect(ceStatusOf('2027-02-15', now)).toBe('due_soon');
+    expect(ceStatusOf('2027-02-16', now)).toBe('current');
+  });
+
+  it('says so when there is no date to go by', () => {
+    expect(ceStatusOf(null, now)).toBe('unknown');
+    expect(ceStatusOf('soon', now)).toBe('unknown');
   });
 });

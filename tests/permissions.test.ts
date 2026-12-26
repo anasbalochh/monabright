@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { can, capabilitiesOf, isRole, ROLES, wouldOrphanOrg } from '../packages/shared/src/permissions.js';
+import { AGENT_TERMS_TEXT } from '../packages/shared/src/messaging.js';
 import { handle } from '../packages/web/server/routes.js';
 
 /**
@@ -37,12 +38,6 @@ describe('the roles mean something specific', () => {
     // An admin runs the practice. Only the owner owns the money.
     expect(can('admin', 'manage_billing')).toBe(false);
     expect(can('owner', 'manage_billing')).toBe(true);
-  });
-
-  it('guards the WFG connection above ordinary work', () => {
-    // This reaches an agent's entire client book.
-    expect(can('member', 'connect_data_source')).toBe(false);
-    expect(can('admin', 'connect_data_source')).toBe(true);
   });
 
   it('recognises only the four real roles', () => {
@@ -96,9 +91,29 @@ describe('the auth endpoints', () => {
       email: 'jane@example.com',
       password: 'correct-horse',
       businessName: 'Jane Doe Insurance',
+      agreed: true,
     });
     expect(res.status).toBe(400);
     expect((res.body as any).error).toMatch(/not configured/i);
+  });
+
+  it('creates no account without the terms box, however the request was made', async () => {
+    for (const agreed of [undefined, false, 'true', 1]) {
+      const res = await call('POST', '/api/auth/signup', {
+        email: 'jane@example.com',
+        password: 'correct-horse',
+        businessName: 'Jane Doe Insurance',
+        agreed,
+      });
+      expect(res.status).toBe(400);
+      expect((res.body as any).error).toMatch(/agree to the terms/i);
+    }
+  });
+
+  it('shows the same terms it records', async () => {
+    const health = (await call('GET', '/api/health')).body as any;
+    expect(health.terms.text).toBe(AGENT_TERMS_TEXT);
+    expect(health.terms.termsUrl).toMatch(/^https:/);
   });
 
   it('answers 401 for an unauthenticated me', async () => {

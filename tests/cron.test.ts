@@ -106,6 +106,13 @@ describe('running every org from one call', () => {
   });
 
   it('one org failing does not silence the rest', async () => {
+    const partly = await everyOrg('sequences', {
+      list: async () => ['org-a', 'org-b'],
+      run: async (_job, orgId) => ({ sent: 1, failed: orgId === 'org-a' ? 2 : 0 }),
+    });
+    // Both ran and both sent; the two people who could not be handled show.
+    expect(partly).toMatchObject({ ok: false, ran: 2, failed: [], totals: { sent: 2, failed: 2 } });
+
     const summary = await everyOrg('appointments', {
       list: async () => orgs,
       run: async (_job, orgId) => {
@@ -138,6 +145,26 @@ describe('running every org from one call', () => {
     // The point of stopping: the work that did happen is recorded, rather than
     // being killed mid-write by the platform with nothing written down.
     expect(summary.totals.enrolled).toBe(summary.ran);
+  });
+
+  it('a run that cannot reach everyone does not leave out the same ones every time', async () => {
+    // Room for one of the three each run. It used to start at the top of the
+    // list every minute, so past the limit the newest agents' follow-ups would
+    // never have run at all.
+    const reached = new Set<string>();
+    for (let i = 0; i < 200; i++) {
+      let ticks = 0;
+      await everyOrg('sequences', {
+        budgetMs: 30_000,
+        now: () => 1_000_000 + ticks++ * 20_000,
+        list: async () => orgs,
+        run: async (_job, orgId) => {
+          reached.add(orgId);
+          return {};
+        },
+      });
+    }
+    expect([...reached].sort()).toEqual(orgs);
   });
 
   it('a deployment with no orgs yet is not a failure', async () => {

@@ -1,6 +1,20 @@
 import { withOrg, type OrgDb } from '@monabright/db';
-import { resolveSegment, type SegmentFilters } from '@monabright/messaging';
-import { computeSignals } from '@monabright/shared';
+import {
+  looksLikeEmail,
+  optedOutContacts,
+  personOnFile,
+  resolveSegment,
+  startSequence,
+  toE164,
+  zoneFor,
+  type SegmentFilters,
+} from '@monabright/messaging';
+import {
+  ALERT_CONSENT_TEXT,
+  ALERT_PRIVACY_URL,
+  ALERT_TERMS_URL,
+  computeSignals,
+} from '@monabright/shared';
 import type { Board, ConsentRecord, ContactField, Lead } from './sessions.js';
 
 /**
@@ -33,7 +47,7 @@ interface StageRow {
   name: string;
   position: number;
 }
-interface ContactRow {
+export interface ContactRow {
   id: string;
   first_name: string | null;
   last_name: string | null;
@@ -60,7 +74,11 @@ interface ConsentRow {
 }
 
 /** The pipeline a lead belongs on: the first one the build created. */
-async function firstPipeline(db: OrgDb): Promise<{ pipeline: PipelineRow; stages: StageRow[] } | null> {
+export async function firstPipeline(
+  db: OrgDb,
+  /** Read alongside the stages, when the caller needs them too. */
+  alsoOpportunities = false,
+): Promise<{ pipeline: PipelineRow; stages: StageRow[]; opportunities: OpportunityRow[] } | null> {
   /**
    * The newest pipeline, not whichever the database returns first.
    *
@@ -72,13 +90,17 @@ async function firstPipeline(db: OrgDb): Promise<{ pipeline: PipelineRow; stages
   const pipeline = [...pipelines].sort((x, y) => String(y.created_at ?? '').localeCompare(String(x.created_at ?? '')))[0];
   if (!pipeline) return null;
 
-  const stages = (await db.selectMany<StageRow>('stages', { pipeline_id: pipeline.id })).sort(
-    (a, b) => a.position - b.position,
-  );
-  return { pipeline, stages };
+  const [stageRows, opportunities] = await Promise.all([
+    db.selectMany<StageRow>('stages', { pipeline_id: pipeline.id }),
+    alsoOpportunities
+      ? db.selectAll<OpportunityRow>('opportunities', { pipeline_id: pipeline.id })
+      : Promise.resolve([]),
+  ]);
+  const stages = stageRows.sort((a, b) => a.position - b.position);
+  return { pipeline, stages, opportunities };
 }
 
-const displayName = (c: ContactRow) =>
+export const displayName = (c: ContactRow) =>
   [c.first_name, c.last_name].filter(Boolean).join(' ').trim() || c.phone || c.email || 'Unnamed';
 
 /**
@@ -89,14 +111,24 @@ const displayName = (c: ContactRow) =>
  */
 export async function boardFor(orgId: string): Promise<Board | null> {
   return withOrg(orgId, async (db) => {
-    const found = await firstPipeline(db);
+    /**
+     * Every read at once: the pipeline (then its stages and leads) alongside
+     * the contacts, consents and fields, which do not depend on it. The
+     * queries one after another were most of the time the board took.
+     */
+    const [found, contacts, consents, stopped, fieldRows, arrivals] = await Promise.all([
+      firstPipeline(db, true),
+      db.selectAll<ContactRow>('contacts', {}),
+      db.selectAll<ConsentRow>('consents', {}),
+      optedOutContacts(db),
+      db.selectMany<{ key: string; label: string; kind: ContactField['kind']; options: string[] | null }>(
+        'custom_fields',
+        {},
+      ),
+      arrivalRows(db),
+    ]);
     if (!found) return null;
-    const { pipeline, stages } = found;
-
-    const opportunities = await db.selectMany<OpportunityRow>('opportunities', {
-      pipeline_id: pipeline.id,
-    });
-    const contacts = await db.selectMany<ContactRow>('contacts', {});
+    const { pipeline, stages, opportunities } = found;
     const byContact = new Map(contacts.map((c) => [c.id, c]));
 
     const stageName = new Map(stages.map((s) => [s.id, s.name]));
@@ -104,7 +136,6 @@ export async function boardFor(orgId: string): Promise<Board | null> {
     // Consent travels with the lead, because the question an owner asks about
     // a row on this board is usually "may I text this person" — and the honest
     // answer is the wording they were shown, not a tick.
-    const consents = await db.selectMany<ConsentRow>('consents', {});
     const consentByContact = new Map<string, ConsentRecord[]>();
     for (const row of consents) {
       const list = consentByContact.get(row.contact_id) ?? [];
@@ -140,6 +171,7 @@ export async function boardFor(orgId: string): Promise<Board | null> {
         // an absent list showed no chip at all, where the card should say
         // "Call only".
         consents: consentsFor ?? [],
+        ...(stopped.has(o.contact_id) ? { optedOut: true } : {}),
       });
     }
     /**
@@ -159,19 +191,24 @@ export async function boardFor(orgId: string): Promise<Board | null> {
         sample: false,
         createdAt: new Date(c.created_at ?? Date.now()).getTime(),
         consents: consentByContact.get(c.id) ?? [],
+        ...(stopped.has(c.id) ? { optedOut: true } : {}),
         onPipeline: false,
         custom: (c.custom ?? {}) as Record<string, unknown>,
       });
     }
     leads.sort((a, b) => b.createdAt - a.createdAt);
 
-    const fieldRows = await db.selectMany<{ key: string; label: string; kind: ContactField['kind']; options: string[] | null }>(
-      'custom_fields',
-      {},
-    );
     const fields = fieldRows.map((f) => ({ key: f.key, label: f.label, kind: f.kind, options: f.options ?? [] }));
 
-    return { pipeline: pipeline.name, stages: stages.map((s) => s.name), leads, fields };
+    const arriving = stages[0] ? startedByArriving(stages[0].name, arrivals) : [];
+    return {
+      pipeline: pipeline.name,
+      stages: stages.map((s) => s.name),
+      leads,
+      fields,
+      starts: arriving.map((s) => s.name),
+      paused: arriving.filter((s) => s.paused_at).map((s) => s.name),
+    };
   });
 }
 
@@ -197,6 +234,22 @@ export interface NewLead {
   custom?: Record<string, unknown>;
   /** False puts them on file without starting the sales pipeline. */
   onPipeline?: boolean;
+  /** When their follow-up's first message is due: at once unless said, and null starts none. */
+  startAt?: Date | null;
+}
+
+/**
+ * What is wrong with a phone or an email, said to whoever typed it.
+ *
+ * "aaa" was saved as a mobile number. Nothing said so, the lead looked fine on
+ * the board, and their follow-up could never reach them.
+ */
+export function contactProblem(phone: string | null, email: string | null): string | null {
+  if (phone && !toE164(phone)) {
+    return 'That phone number does not look right. Use ten digits with the area code, like (214) 555-0101.';
+  }
+  if (email && !looksLikeEmail(email)) return 'That email address does not look right. It should be like name@example.com.';
+  return null;
 }
 
 /**
@@ -226,22 +279,25 @@ export async function addLead(
     // Explicit fields win. Only the single-box case is parsed.
     const [parsedFirst, ...rest] = name.split(/\s+/);
     const raw = (lead.contact ?? '').trim();
-    const looksLikeEmail = raw.includes('@');
+    const isEmail = raw.includes('@');
 
     const firstName = lead.firstName?.trim() || parsedFirst || name;
     const lastName = lead.lastName?.trim() || rest.join(' ') || null;
-    const phone = lead.phone?.trim() || (!looksLikeEmail && raw ? raw : null) || null;
-    const email = lead.email?.trim() || (looksLikeEmail ? raw : null) || null;
+    const phone = lead.phone?.trim() || (!isEmail && raw ? raw : null) || null;
+    const email = lead.email?.trim() || (isEmail ? raw : null) || null;
+    const wrong = contactProblem(phone, email);
+    if (wrong) return { ok: false as const, error: wrong };
 
     /**
      * Somebody already on file keeps their record.
      *
      * contacts is unique on (org_id, phone), so a returning lead would
      * otherwise fail the insert and take the request down. Reusing the contact
-     * is also the right answer on its own terms: their consent history is
-     * attached to it, and a second row would silently lose it.
+     * is also the right answer on its own terms: their consent history and
+     * their STOP are attached to it, and a second row would silently lose both.
      */
-    const existing = phone ? await db.selectOne<ContactRow>('contacts', { phone }) : null;
+    const existing = await personOnFile(db, { firstName, phone, email });
+    const timezone = zoneFor(phone);
     const custom = await knownFields(db, lead.custom);
 
     const contactId =
@@ -253,11 +309,21 @@ export async function addLead(
           phone,
           email,
           source: lead.source ?? 'manual',
+          ...(timezone ? { timezone } : {}),
           ...(Object.keys(custom).length ? { custom } : {}),
         })
       ).id;
-    if (existing && Object.keys(custom).length) {
-      await db.update('contacts', existing.id, { custom: { ...((existing.custom ?? {}) as object), ...custom } });
+    if (existing) {
+      // What they told us this time that was missing. An email left on the
+      // form by somebody on file with only a number was thrown away, and their
+      // email follow-up then stopped for want of an address.
+      const learned = {
+        ...(!existing.phone && phone ? { phone, ...(timezone ? { timezone } : {}) } : {}),
+        ...(!existing.email && email ? { email } : {}),
+        ...(!existing.last_name && lastName ? { last_name: lastName } : {}),
+        ...(Object.keys(custom).length ? { custom: { ...(existing.custom ?? {}), ...custom } } : {}),
+      };
+      if (Object.keys(learned).length) await db.update('contacts', existing.id, learned);
     }
 
     const onPipeline = lead.onPipeline !== false;
@@ -286,7 +352,7 @@ export async function addLead(
       );
     }
 
-    if (onPipeline) await startNewLead(db, first.name, contactId);
+    if (onPipeline && lead.startAt !== null) await startNewLead(db, first.name, contactId, lead.startAt);
 
     return {
       ok: true as const,
@@ -350,7 +416,7 @@ export async function moveLead(
       meta: { opportunity_id: opportunityId, stage: target.name },
     });
 
-    const started = await fireStageTriggers(db, target.name, opportunity.contact_id);
+    const { started } = await fireStageTriggers(db, target.name, opportunity.contact_id);
     return { ok: true, started };
   });
 }
@@ -373,10 +439,27 @@ export interface TeamMember {
   overridePoints: number | null;
   statesLicensed: string[];
   ceDueOn: string | null;
-  /** Computed by a database trigger from the due date, never written by hand. */
+  /** Worked out from the due date each time it is read: see ceStatusOf. */
   ceStatus: 'current' | 'due_soon' | 'overdue' | 'unknown';
   chargebackExposureUsd: number;
   status: 'active' | 'inactive' | 'onboarding';
+}
+
+/**
+ * Where someone's CE stands today, from the date it is due.
+ *
+ * The database stores the same answer, but only when a row is written: a
+ * person added in October with CE due in January was still "current" in
+ * February, which is the one month the roster exists to catch. Same sixty-day
+ * window as `team_ce_status` in the database.
+ */
+export function ceStatusOf(dueOn: string | null, now = new Date()): TeamMember['ceStatus'] {
+  if (!dueOn) return 'unknown';
+  const due = Date.parse(`${dueOn.slice(0, 10)}T00:00:00Z`);
+  if (Number.isNaN(due)) return 'unknown';
+  const today = Date.parse(`${now.toISOString().slice(0, 10)}T00:00:00Z`);
+  if (due < today) return 'overdue';
+  return due < today + 60 * 86_400_000 ? 'due_soon' : 'current';
 }
 
 const CE_ORDER = { overdue: 0, due_soon: 1, unknown: 2, current: 3 } as const;
@@ -390,7 +473,6 @@ export async function teamFor(orgId: string): Promise<TeamMember[] | null> {
       override_points: number | null;
       states_licensed: string[] | null;
       ce_due_on: string | null;
-      ce_status: TeamMember['ceStatus'];
       chargeback_exposure_usd: number | string | null;
       status: TeamMember['status'];
     }>('team_members', {});
@@ -418,7 +500,7 @@ export async function teamFor(orgId: string): Promise<TeamMember[] | null> {
         overridePoints: r.override_points === null ? null : Number(r.override_points),
         statesLicensed: r.states_licensed ?? [],
         ceDueOn: r.ce_due_on,
-        ceStatus: r.ce_status,
+        ceStatus: ceStatusOf(r.ce_due_on),
         chargebackExposureUsd: Number(r.chargeback_exposure_usd ?? 0),
         status: r.status,
       }))
@@ -444,7 +526,7 @@ export async function teamFor(orgId: string): Promise<TeamMember[] | null> {
  */
 export interface DashboardView {
   name: string;
-  source: 'manual' | 'wfg';
+  source: 'manual';
   metrics: string[];
   signals: ReturnType<typeof computeSignals>;
   targets: { key: string; label: string; target: number; deadline: string | null }[];
@@ -456,30 +538,100 @@ export interface DashboardView {
   readings: { takenAt: string; metrics: Record<string, number> }[];
 }
 
+/** The agent's own text alerts: where they go and whether they agreed. */
+export interface AlertSettings {
+  phone: string;
+  enabled: boolean;
+  consented: boolean;
+  quietHours: boolean;
+  optedOut: boolean;
+  /** What the box says, and where the policies are: one place for both. */
+  consentText: string;
+  termsUrl: string;
+  privacyUrl: string;
+}
+
+export async function alertSettingsFor(orgId: string): Promise<AlertSettings> {
+  return withOrg(orgId, async (db) => {
+    const row = await db.selectOne<{
+      phone: string;
+      enabled: boolean;
+      quiet_hours: boolean;
+      opted_out_at: string | null;
+      consent_at: string | null;
+    }>('notification_settings', { org_id: orgId });
+    return {
+      phone: row?.phone ?? '',
+      enabled: Boolean(row?.enabled),
+      consented: Boolean(row?.consent_at),
+      quietHours: row?.quiet_hours ?? true,
+      optedOut: Boolean(row?.opted_out_at),
+      consentText: ALERT_CONSENT_TEXT,
+      termsUrl: ALERT_TERMS_URL,
+      privacyUrl: ALERT_PRIVACY_URL,
+    };
+  });
+}
+
+/**
+ * Turning text alerts on or off, from the agent's own screen.
+ *
+ * On needs the box ticked: the consent and its exact wording are recorded.
+ * Ticking it again after a STOP is the agent opting back in themselves, so
+ * the opt-out is cleared then and only then. Off keeps the consent on record
+ * and just stops the alerts.
+ */
+export async function saveAlertSettings(
+  orgId: string,
+  input: { phone?: unknown; consent?: unknown; quietHours?: unknown },
+): Promise<{ ok: true; settings: AlertSettings } | { ok: false; error: string }> {
+  const consent = input.consent === true;
+  const phone = String(input.phone ?? '').trim();
+  if (consent && phone.replace(/\D/g, '').length < 10) {
+    return { ok: false, error: 'Enter the mobile number the alerts should go to.' };
+  }
+  await withOrg(orgId, async (db) => {
+    const row = await db.selectOne<{ id: string }>('notification_settings', { org_id: orgId });
+    const now = new Date().toISOString();
+    const patch: Record<string, unknown> = consent
+      ? {
+          phone,
+          enabled: true,
+          consent_at: now,
+          consent_text: ALERT_CONSENT_TEXT,
+          opted_out_at: null,
+          quiet_hours: input.quietHours !== false,
+          updated_at: now,
+        }
+      : { enabled: false, updated_at: now };
+    if (row) await db.update('notification_settings', row.id, patch);
+    else if (consent) await db.insert('notification_settings', patch);
+  });
+  return { ok: true, settings: await alertSettingsFor(orgId) };
+}
+
 export async function dashboardFor(orgId: string): Promise<DashboardView | null> {
   return withOrg(orgId, async (db) => {
     // The newest, as with pipelines: after a second build the old dashboard
     // was as likely to be shown as the new one.
-    const dashboards = await db.selectMany<{
-      name: string;
-      source: 'manual' | 'wfg';
-      metrics: string[] | null;
-      created_at?: string;
-    }>('dashboards', {});
+    // The three reads at once; one after another they were three round trips.
+    const [dashboards, targetRows, snapshots] = await Promise.all([
+      db.selectMany<{
+        name: string;
+        source: 'manual';
+        metrics: string[] | null;
+        created_at?: string;
+      }>('dashboards', {}),
+      db.selectMany<{
+        key: string;
+        label: string;
+        target: number | string;
+        deadline: string | null;
+      }>('targets', {}),
+      db.selectMany<{ metrics: Record<string, number>; taken_at: string }>('snapshots', {}),
+    ]);
     const dashboard = [...dashboards].sort((x, y) => String(y.created_at ?? '').localeCompare(String(x.created_at ?? '')))[0];
     if (!dashboard) return null;
-
-    const targetRows = await db.selectMany<{
-      key: string;
-      label: string;
-      target: number | string;
-      deadline: string | null;
-    }>('targets', {});
-
-    const snapshots = await db.selectMany<{ metrics: Record<string, number>; taken_at: string }>(
-      'snapshots',
-      {},
-    );
 
     const targets = targetRows.map((t) => ({
       key: t.key,
@@ -494,7 +646,11 @@ export async function dashboardFor(orgId: string): Promise<DashboardView | null>
       metrics: dashboard.metrics ?? [],
       signals: computeSignals(
         snapshots.map((s) => ({ metrics: s.metrics, takenAt: new Date(s.taken_at) })) as never,
-        targets as never,
+        // The pace check does date arithmetic on the deadline, so it gets a
+        // Date. Passing the column's string broke the whole dashboard
+        // ("t.deadline.getTime is not a function") for any target with a
+        // deadline once there were two readings to measure pace from.
+        targets.map((t) => ({ ...t, deadline: t.deadline ? new Date(`${t.deadline}T00:00:00Z`) : undefined })) as never,
       ),
       targets,
       snapshotCount: snapshots.length,
@@ -530,7 +686,10 @@ async function fireStageTriggers(
   db: OrgDb,
   stageName: string,
   contactId: string,
-): Promise<string[]> {
+  /** When the first message is due. */
+  at?: Date,
+): Promise<{ fired: number; started: string[] }> {
+  let fired = 0;
   const started: string[] = [];
   try {
     const triggers = await db.selectMany<StageTriggerRow>('triggers', {
@@ -549,8 +708,13 @@ async function fireStageTriggers(
           // timestamp is part of what makes this row distinct.
           occurrence: `${stageName}:${Date.now()}`,
         });
-        await startSequence(db, trigger.sequence_id, contactId);
-        started.push(trigger.name);
+        const outcome = await startSequence(db, trigger.sequence_id, contactId, at);
+        fired += 1;
+        // Somebody already in it is left where they are, which starts nothing.
+        if (outcome === 'enrolled') {
+          const sequence = await db.selectOne<{ name: string }>('sequences', { id: trigger.sequence_id });
+          started.push(sequence?.name ?? trigger.name);
+        }
       } catch (err) {
         await db.insert('activities', {
           contact_id: contactId,
@@ -569,7 +733,7 @@ async function fireStageTriggers(
       meta: { error: err instanceof Error ? err.message : String(err) },
     });
   }
-  return started;
+  return { fired, started };
 }
 
 /**
@@ -587,16 +751,44 @@ async function fireStageTriggers(
  * the form's old rule — "the first active sequence" — which with several
  * sequences could put a brand-new enquiry into a birthday message.
  */
-async function startNewLead(db: OrgDb, firstStage: string, contactId: string): Promise<string[]> {
-  const started = await fireStageTriggers(db, firstStage, contactId);
-  if (started.length) return started;
+async function startNewLead(db: OrgDb, firstStage: string, contactId: string, at?: Date): Promise<string[]> {
+  const { fired, started } = await fireStageTriggers(db, firstStage, contactId, at);
+  if (fired) return started;
 
-  const [sequences, triggers] = await Promise.all([
-    db.selectMany<{ id: string; name: string }>('sequences', { active: true }),
-    db.selectMany<{ sequence_id: string }>('triggers', {}),
+  const starting = startedByArriving(firstStage, await arrivalRows(db));
+  for (const s of starting) await startSequence(db, s.id, contactId, at);
+  return starting.map((s) => s.name);
+}
+
+export interface ArrivalRows {
+  sequences: { id: string; name: string; paused_at?: string | null }[];
+  triggers: { sequence_id: string; kind?: string; on_stage?: string | null; active?: boolean }[];
+  current: Set<string> | null;
+}
+
+export async function arrivalRows(db: OrgDb): Promise<ArrivalRows> {
+  const [sequences, triggers, current] = await Promise.all([
+    db.selectMany<ArrivalRows['sequences'][number]>('sequences', { active: true }),
+    db.selectMany<ArrivalRows['triggers'][number]>('triggers', {}),
+    newestBuildSequences(db),
   ]);
-  let unstarted = sequences.filter((s) => !triggers.some((t) => t.sequence_id === s.id));
+  return { sequences, triggers, current };
+}
 
+/**
+ * The follow-ups a new lead goes into, worked out in one place: what starts
+ * them, and what the screen says will start, cannot then disagree. The add-lead
+ * form promised "the follow-up for that stage starts" to an agent who had
+ * none, and they waited for an email nothing was going to send.
+ */
+export function startedByArriving(firstStage: string, { sequences, triggers, current }: ArrivalRows) {
+  const byStage = new Set(
+    triggers
+      .filter((t) => t.kind === 'stage_change' && t.on_stage === firstStage && t.active !== false)
+      .map((t) => t.sequence_id),
+  );
+  const staged = sequences.filter((s) => byStage.has(s.id));
+  if (staged.length) return staged;
   /**
    * Only the newest build's follow-ups.
    *
@@ -605,11 +797,7 @@ async function startNewLead(db: OrgDb, firstStage: string, contactId: string): P
    * applied build is the system they are running now; an older build's
    * sequences stay where they are, with whoever is already in them.
    */
-  const current = await newestBuildSequences(db);
-  if (current) unstarted = unstarted.filter((s) => current.has(s.id));
-
-  for (const s of unstarted) await startSequence(db, s.id, contactId);
-  return unstarted.map((s) => s.name);
+  return sequences.filter((s) => !triggers.some((t) => t.sequence_id === s.id) && (!current || current.has(s.id)));
 }
 
 /** Sequence ids the most recently applied build created, or null if unknown. */
@@ -622,41 +810,6 @@ async function newestBuildSequences(db: OrgDb): Promise<Set<string> | null> {
     entity: 'sequences',
   });
   return effects.length ? new Set(effects.map((e) => e.entity_id)) : null;
-}
-
-/**
- * Puts a contact at the start of a sequence, or restarts a finished one.
- *
- * Mirrors the date sweep's rule and for the same reason: `enrollments` is
- * unique on (sequence_id, contact_id), so a contact who has been through this
- * sequence before cannot simply be inserted again. A finished enrolment is
- * restarted; an ACTIVE one is left alone, because they are already being
- * followed up and starting over would re-send what they got last week.
- */
-async function startSequence(db: OrgDb, sequenceId: string, contactId: string): Promise<void> {
-  const existing = await db.selectOne<{ id: string; status: string }>('enrollments', {
-    sequence_id: sequenceId,
-    contact_id: contactId,
-  });
-
-  if (!existing) {
-    await db.insert('enrollments', {
-      sequence_id: sequenceId,
-      contact_id: contactId,
-      step_index: 0,
-      next_run_at: new Date().toISOString(),
-      status: 'active',
-    });
-    return;
-  }
-
-  if (existing.status === 'active') return;
-
-  await db.update('enrollments', existing.id, {
-    step_index: 0,
-    next_run_at: new Date().toISOString(),
-    status: 'active',
-  });
 }
 
 /**
@@ -678,7 +831,7 @@ export interface TeamMemberInput {
   contractLevel?: string | null;
   overridePoints?: number | null;
   statesLicensed?: string[];
-  /** YYYY-MM-DD. ce_status is computed from it by the database, never here. */
+  /** YYYY-MM-DD. The CE status is worked out from it, never entered. */
   ceDueOn?: string | null;
   chargebackExposureUsd?: number;
   status?: TeamMember['status'];
@@ -758,12 +911,10 @@ export async function saveTeamMember(
  *
  * Nothing wrote snapshots. The dashboard read them, computeSignals ranked
  * them, the screen showed them — and the table was empty on day one and every
- * day after, because the only thing that was ever going to fill it was an
- * extraction layer that does not exist. So the dashboard was a frame around
- * nothing.
+ * day after. So the dashboard was a frame around nothing.
  *
- * This is the honest version for a product whose IMO has no API: the owner
- * types their numbers in. Two readings a week apart is all computeSignals
+ * The owner types their numbers in; nothing is read from the IMO (the
+ * client's decision, 2026-12-14). Two readings a week apart is all computeSignals
  * needs to say whether they are on pace.
  *
  * Snapshots are append-only in the database — there is a policy that refuses
@@ -899,10 +1050,25 @@ export interface FollowUp {
   toOwner: number;
   days: number;
   startsWhen: string;
+  /** Something still starts it: not only by hand, nor for a stage that has gone. */
+  itself: boolean;
   running: number;
   finished: number;
   stopped: number;
+  /** Paused by the agent: everyone keeps their place, and nothing is sent. */
+  paused: boolean;
+  /** Replaced by a newer build. Listed only while somebody is still in it. */
+  retired: boolean;
+  /** In it now, with a message that is already due: what resuming sends at once. */
+  due: number;
+  /** What it says, in order. */
+  steps: { waitHours: number; channel: 'sms' | 'email'; to: 'them' | 'you'; subject: string | null; body: string }[];
+  /** Who is in it now, whoever is next first. At most PEOPLE_SHOWN of them. */
+  people: { leadId: string; name: string; nextAt: string }[];
 }
+
+/** People named under one follow-up. The count beside them is everybody. */
+const PEOPLE_SHOWN = 25;
 
 export interface ScheduleView {
   sends: ScheduledSend[];
@@ -927,7 +1093,29 @@ function inWords(filters: SegmentFilters): string {
   return parts.length ? parts.join(', and ') : 'everyone';
 }
 
-export async function scheduleFor(orgId: string): Promise<ScheduleView> {
+/** The names of the people shown, and the lead each one opens. */
+async function whoIsIn(db: OrgDb, contactIds: string[]): Promise<Map<string, { leadId: string; name: string }>> {
+  if (!contactIds.length) return new Map();
+  const [contacts, places] = await Promise.all([
+    db.scoped('contacts', '*').in('id', contactIds),
+    db.scoped('opportunities', 'id,contact_id,created_at').in('contact_id', contactIds),
+  ]);
+  if (contacts.error) throw new Error(`people in a follow-up: ${contacts.error.message}`);
+  if (places.error) throw new Error(`their place on the pipeline: ${places.error.message}`);
+  const latest = new Map<string, { id: string; created_at: string }>();
+  for (const p of (places.data ?? []) as unknown as { id: string; contact_id: string; created_at: string }[]) {
+    const seen = latest.get(p.contact_id);
+    if (!seen || String(p.created_at) > String(seen.created_at)) latest.set(p.contact_id, p);
+  }
+  return new Map(
+    ((contacts.data ?? []) as unknown as ContactRow[]).map((c) => [
+      c.id,
+      { leadId: latest.get(c.id)?.id ?? `contact:${c.id}`, name: displayName(c) },
+    ]),
+  );
+}
+
+export async function scheduleFor(orgId: string, now = new Date()): Promise<ScheduleView> {
   return withOrg(orgId, async (db) => {
     const segments = await db.selectMany<{ id: string; name: string; filters: SegmentFilters | null }>(
       'segments',
@@ -957,15 +1145,38 @@ export async function scheduleFor(orgId: string): Promise<ScheduleView> {
       active: boolean;
     }>('triggers', { active: true });
 
-    const sequences = await db.selectMany<{ id: string; name: string; active: boolean; created_at?: string }>(
-      'sequences',
+    const sequences = await db.selectMany<{
+      id: string;
+      name: string;
+      active: boolean;
+      paused_at?: string | null;
+      created_at?: string;
+    }>('sequences', {});
+    const steps = await db.selectMany<{
+      sequence_id: string;
+      position: number;
+      wait_hours: number;
+      channel: 'sms' | 'email';
+      audience?: string;
+      subject?: string | null;
+      body: string;
+    }>('sequence_steps', {}, 5000);
+    const enrollments = await db.selectAll<{ sequence_id: string; contact_id: string; status: string; next_run_at: string }>(
+      'enrollments',
       {},
     );
-    const steps = await db.selectMany<{ sequence_id: string; wait_hours: number; channel: 'sms' | 'email'; audience?: string }>(
-      'sequence_steps',
-      {},
-    );
-    const enrollments = await db.selectMany<{ sequence_id: string; status: string }>('enrollments', {});
+    /** Who is in each one now, whoever is next first. */
+    const inNow = new Map<string, { contact_id: string; next_run_at: string }[]>();
+    for (const e of enrollments) {
+      if (e.status !== 'active') continue;
+      const list = inNow.get(e.sequence_id) ?? [];
+      list.push(e);
+      inNow.set(e.sequence_id, list);
+    }
+    for (const list of inNow.values()) list.sort((a, b) => String(a.next_run_at).localeCompare(String(b.next_run_at)));
+    const named = await whoIsIn(db, [
+      ...new Set([...inNow.values()].flatMap((list) => list.slice(0, PEOPLE_SHOWN).map((e) => e.contact_id))),
+    ]);
     // A field shown by the label the owner reads, not the key it is stored under.
     const fieldLabel = new Map(
       (await db.selectMany<{ key: string; label: string }>('custom_fields', {})).map((f) => [f.key, f.label]),
@@ -974,21 +1185,28 @@ export async function scheduleFor(orgId: string): Promise<ScheduleView> {
     // starts by arriving (startNewLead). Seen in a Chrome run: a second
     // build's untriggered follow-up read "When you start it", though every
     // lead added to the new board went straight into it.
-    const firstStage = (await firstPipeline(db))?.stages[0]?.name;
+    const board = await firstPipeline(db);
+    const firstStage = board?.stages[0]?.name;
     const arriving = await newestBuildSequences(db);
 
     const followUps: FollowUp[] = sequences
-      .filter((s) => s.active)
-      .sort((a, b) => String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')))
+      .filter((s) => s.active || inNow.has(s.id))
+      .sort((a, b) => Number(b.active) - Number(a.active) || String(b.created_at ?? '').localeCompare(String(a.created_at ?? '')))
       .map((s) => {
-        const own = steps.filter((st) => st.sequence_id === s.id);
+        const own = steps.filter((st) => st.sequence_id === s.id).sort((a, b) => a.position - b.position);
+        const people = inNow.get(s.id) ?? [];
         const channels = new Set(own.filter((st) => st.audience !== 'owner').map((st) => st.channel));
         const starts = triggers.filter((t) => t.sequence_id === s.id);
+        const works = (t: (typeof starts)[number]) =>
+          t.kind !== 'stage_change' || !board || board.stages.some((stage) => stage.name === t.on_stage);
         const when = starts.map((t) =>
           t.kind === 'stage_change'
             ? t.on_stage === firstStage
               ? `When a lead arrives in “${t.on_stage}”`
-              : `When you move someone to “${t.on_stage}”`
+              : works(t)
+                ? `When you move someone to “${t.on_stage}”`
+                : // An older build's: it used to read as if it still started.
+                  `Starts nobody now: “${t.on_stage}” is not a stage on your current pipeline`
             : t.kind === 'birthday'
               ? 'On their birthday'
               : t.kind === 'date_field'
@@ -1003,14 +1221,30 @@ export async function scheduleFor(orgId: string): Promise<ScheduleView> {
           messages: own.length,
           toOwner: own.filter((st) => st.audience === 'owner').length,
           days: Math.round(own.reduce((t, st) => t + st.wait_hours, 0) / 24),
-          startsWhen: when.length
-            ? [...new Set(when)].join(' · ')
-            : arriving?.has(s.id) && firstStage
-              ? `When a lead arrives in “${firstStage}”`
-              : 'When you start it',
-          running: mine.filter((e) => e.status === 'active').length,
+          startsWhen: !s.active
+            ? 'Replaced by a newer one. The people in it finish it'
+            : when.length
+              ? [...new Set(when)].join(' · ')
+              : arriving?.has(s.id) && firstStage
+                ? `When a lead arrives in “${firstStage}”`
+                : 'When you start it',
+          itself: s.active && (starts.length ? starts.some(works) : Boolean(arriving?.has(s.id) && firstStage)),
+          running: people.length,
           finished: mine.filter((e) => e.status === 'done').length,
           stopped: mine.filter((e) => e.status === 'stopped' || e.status === 'failed').length,
+          paused: Boolean(s.paused_at),
+          retired: !s.active,
+          due: people.filter((e) => new Date(e.next_run_at) <= now).length,
+          steps: own.map((st) => ({
+            waitHours: st.wait_hours,
+            channel: st.channel,
+            to: st.audience === 'owner' ? ('you' as const) : ('them' as const),
+            subject: st.subject ?? null,
+            body: st.body,
+          })),
+          people: people
+            .slice(0, PEOPLE_SHOWN)
+            .map((e) => ({ leadId: `contact:${e.contact_id}`, name: 'A lead', ...named.get(e.contact_id), nextAt: e.next_run_at })),
         };
       });
 
@@ -1024,7 +1258,7 @@ export async function scheduleFor(orgId: string): Promise<ScheduleView> {
 
     // Everyone, for the sends that name no group. Counted once rather than per
     // trigger, and it is the number that should make an owner look twice.
-    const everyone = (await db.selectMany<{ id: string }>('contacts', {})).length;
+    const everyone = (await db.selectAll<{ id: string }>('contacts', {})).length;
 
     const sends = recurring.map((t) => ({
       id: t.id,
@@ -1087,7 +1321,7 @@ export async function setTarget(
  * YYYY-MM-DD — the sweep skips anything it cannot parse, and a check-in that
  * silently never starts is worse than a refusal here.
  */
-async function knownFields(db: OrgDb, values: Record<string, unknown> | undefined): Promise<Record<string, unknown>> {
+export async function knownFields(db: OrgDb, values: Record<string, unknown> | undefined): Promise<Record<string, unknown>> {
   if (!values || !Object.keys(values).length) return {};
   const defined = await db.selectMany<{ key: string; kind: string }>('custom_fields', {});
   const out: Record<string, unknown> = {};

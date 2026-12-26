@@ -207,6 +207,14 @@ const WEIGHT: Record<KbStatus, number> = {
   pending_interview: 1,
 };
 
+/** Each entry's text in lower case, made once rather than on every lookup. */
+const LOWER = new Map(
+  ENTRIES.map((e) => [
+    e,
+    { question: e.question.toLowerCase(), answer: e.answer.toLowerCase(), tags: e.tags.join(' ').toLowerCase() },
+  ]),
+);
+
 export function lookup(opts: LookupOptions): Retrieved[] {
   const q = terms(opts.query);
   const limit = opts.limit ?? 5;
@@ -218,9 +226,7 @@ export function lookup(opts: LookupOptions): Retrieved[] {
 
   const scored = ENTRIES.filter((e) => !topic || e.topic === topic)
     .map((e) => {
-      const question = e.question.toLowerCase();
-      const answer = e.answer.toLowerCase();
-      const tags = e.tags.join(' ').toLowerCase();
+      const { question, answer, tags } = LOWER.get(e)!;
       let score = 0;
       for (const t of q) {
         if (tags.includes(t)) score += 4;

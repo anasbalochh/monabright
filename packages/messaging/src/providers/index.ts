@@ -1,6 +1,7 @@
-import { withOrg } from '@monabright/db';
+import { orgForTwilioAccount, withOrg } from '@monabright/db';
 import type { MessageProvider } from '@monabright/shared';
 import { LogProvider } from './log.js';
+import type { Registrar } from '../registration.js';
 import { TwilioProvider, type OrgTwilioIds } from './twilio.js';
 import { ResendEmail, resendConfigured, unsubscribeSecret, type Sender } from './resend.js';
 
@@ -15,15 +16,20 @@ import { ResendEmail, resendConfigured, unsubscribeSecret, type Sender } from '.
  * defaulting to it and failing at the first send, would mean a deployment that
  * looks live and refuses every message.
  */
-function textProvider(): MessageProvider {
+function textProvider(): MessageProvider & Registrar {
   const accountSid = process.env.TWILIO_ACCOUNT_SID;
   const authToken = process.env.TWILIO_AUTH_TOKEN;
 
   if (accountSid && authToken) {
+    const base = process.env.PUBLIC_BASE_URL?.trim().replace(/\/+$/, '');
     return new TwilioProvider({
       accountSid,
       authToken,
       resolveOrg: twilioIdsForOrg,
+      ...(process.env.TWILIO_PRIMARY_PROFILE_SID
+        ? { primaryProfileSid: process.env.TWILIO_PRIMARY_PROFILE_SID.trim() }
+        : {}),
+      ...(base ? { statusCallbackUrl: `${base}/api/twilio/status`, inboundUrl: `${base}/api/twilio/sms` } : {}),
     });
   }
 
@@ -33,6 +39,28 @@ function textProvider(): MessageProvider {
   return new LogProvider(
     (process.env.CAMPAIGN_STATUS as 'none' | 'pending' | 'approved' | 'rejected') ?? 'none',
   );
+}
+
+/**
+ * Who registers businesses with the carriers: Twilio when it is configured,
+ * the log provider (same steps, no wait, no cost) when it is not.
+ */
+export function registrar(): Registrar {
+  return textProvider();
+}
+
+/**
+ * The auth token of the Twilio account a webhook says it came from, for
+ * checking its signature. Our own account's from configuration; an agent's
+ * sub-account's read from Twilio, but only when that sub-account is on one of
+ * our registrations. Null for anything else, and when Twilio is not set up.
+ */
+export async function webhookToken(accountSid: string | undefined): Promise<string | null> {
+  const main = process.env.TWILIO_AUTH_TOKEN;
+  if (!accountSid || accountSid === process.env.TWILIO_ACCOUNT_SID) return main ?? null;
+  const provider = textProvider();
+  if (!(provider instanceof TwilioProvider)) return null;
+  return provider.authTokenFor(accountSid, async (sid) => Boolean(await orgForTwilioAccount(sid)));
 }
 
 /** True when a real carrier is behind this. Used to say so on screen. */
@@ -51,6 +79,7 @@ export const usingRealCarrier = (): boolean =>
 async function twilioIdsForOrg(orgId: string): Promise<OrgTwilioIds | null> {
   return withOrg(orgId, async (db) => {
     const row = await db.selectOne<{
+      subaccount_sid: string | null;
       messaging_service_sid: string | null;
       brand_id: string | null;
       campaign_id: string | null;
@@ -59,6 +88,7 @@ async function twilioIdsForOrg(orgId: string): Promise<OrgTwilioIds | null> {
 
     if (!row) return null;
     return {
+      accountSid: row.subaccount_sid,
       messagingServiceSid: row.messaging_service_sid,
       brandSid: row.brand_id,
       campaignSid: row.campaign_id,
@@ -90,11 +120,8 @@ export function messageProvider(): MessageProvider {
     name: `${base.name}+resend`,
     send: (msg) => base.send(msg),
     sendEmail: (msg) => email.sendEmail(msg),
+    sendNotice: (notice) => email.sendNotice(notice),
     campaignStatus: (orgId) => base.campaignStatus(orgId),
-    ...(base.submitRegistration ? { submitRegistration: (s: unknown) => base.submitRegistration!(s) } : {}),
-    ...(base.registrationStatus
-      ? { registrationStatus: (b: string, c: string) => base.registrationStatus!(b, c) }
-      : {}),
   };
 }
 

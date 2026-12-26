@@ -6,7 +6,18 @@
  * caller holding that client holds every tenant's data. It is exported inside
  * the package for the session store and stops there.
  */
-export { userClient, withOrg, allOrgIds, lastModelRun, OrgDb } from './client.js';
+export {
+  userClient,
+  withOrg,
+  allOrgIds,
+  orgForMessagingService,
+  orgForTwilioAccount,
+  registeredAgents,
+  orgsWaitingForApproval,
+  lastModelRun,
+  OrgDb,
+  type RegisteredAgent,
+} from './client.js';
 export {
   readSession,
   writeSession,

@@ -521,6 +521,48 @@ describe('the dashboard measures what the owner is aiming at', () => {
     expect(out.targets![0]!.target).toBe(300000);
   });
 
+  it('the same target under another key is not added twice (seen live: every card shown twice)', async () => {
+    const { withOwnerTargets, dashboardMetrics } = await import('../packages/agents/src/builder.js');
+    const out = withOwnerTargets(
+      {
+        metrics: ['appointments_set', 'policies_placed'],
+        targets: [
+          { key: 'appointments_set', label: 'Appointments set', target: 40, deadline: '2026-12-31' },
+          { key: 'policies_placed', label: 'Policies placed', target: 15, deadline: '2026-12-31' },
+        ],
+      },
+      [
+        { key: 'appointments', label: 'Appointments set', target: 40, deadline: '2026-12-31', origin: 'agent' },
+        { key: 'policies', label: 'Policies placed', target: 15, deadline: '2026-12-31', origin: 'agent' },
+      ] as never,
+    );
+    expect(out.targets!.map((t) => t.key)).toEqual(['appointments_set', 'policies_placed']);
+    const metrics = dashboardMetrics(out.targets!.map((t) => t.key), false);
+    expect(metrics.filter((m) => /appointment/.test(m))).toEqual(['appointments_set']);
+    expect(metrics.filter((m) => /polic/.test(m))).toEqual(['policies_placed']);
+  });
+
+  it('a dashboard is always on numbers the agent enters, never read from the back office', async () => {
+    const { submitPlanTool } = await import('../packages/agents/src/builder.js');
+    let plan: { actions: { actionId: string; input: { source?: string } }[] } | null = null;
+    const out = (await submitPlanTool((p) => (plan = p as never), {
+      pipelines: [], sequences: [], forms: [], dashboards: ['Numbers'], modules: [], trackTeam: false, customFields: [],
+    } as never).run({
+      actions: [{ actionId: 'dashboard.create', input: { name: 'Numbers', source: 'wfg', metrics: ['policies_issued'] } }],
+    })) as { accepted: boolean; problems?: string[] };
+    expect(out.accepted).toBe(true);
+    expect(plan!.actions[0]!.input.source).toBe('manual');
+  });
+
+  it('two different targets that count the same kind of thing both stay', async () => {
+    const { withOwnerTargets } = await import('../packages/agents/src/builder.js');
+    const out = withOwnerTargets(
+      { targets: [{ key: 'team_premium', label: 'Team premium', target: 250000 }] },
+      [{ key: 'premium_written', label: 'My own premium', target: 60000, origin: 'agent' }] as never,
+    );
+    expect(out.targets!.map((t) => t.key)).toEqual(['team_premium', 'premium_written']);
+  });
+
   it('a real deadline is accepted — the pattern had lost its backslashes and refused every date', async () => {
     const { previewPlan } = await import('../packages/blocks/src/executor.js');
     const plan = {

@@ -1,6 +1,8 @@
 import { withOrg, type OrgDb } from '@monabright/db';
 import type { MessageProvider, OutboundMessage, SendResult } from '@monabright/shared';
-import { sendSms, type SendDeps } from './send.js';
+import { channelFor, withoutStopLine } from './channel.js';
+import { eachOne } from './each.js';
+import { FINAL_REFUSALS, sendEmail, sendSms, type SendDeps } from './send.js';
 
 /**
  * Appointment reminders that have come due.
@@ -12,8 +14,8 @@ import { sendSms, type SendDeps } from './send.js';
  * a moment that exists whether or not anyone is enrolled in anything.
  *
  * Nothing here sends. Every reminder goes out through sendSms, under the same
- * campaign, consent, STOP, quiet-hours and cap checks as any other message.
- * A reminder is still a text to a person.
+ * campaign, consent, STOP, quiet-hours and cap checks as any other message, or
+ * through sendEmail when a text cannot reach this person yet (channelFor).
  */
 
 export interface AppointmentSweepResult {
@@ -23,6 +25,8 @@ export interface AppointmentSweepResult {
   refused: Record<string, number>;
   /** Reminders for meetings that are no longer going ahead. */
   stale: number;
+  /** Reminders this run could not handle. Tried again next time. */
+  failed: number;
 }
 
 interface DueRow {
@@ -61,7 +65,7 @@ export async function sweepAppointmentsWith(
   deps: AppointmentSweepDeps,
 ): Promise<AppointmentSweepResult> {
   const now = deps.now?.() ?? new Date();
-  const result: AppointmentSweepResult = { due: 0, sent: 0, refused: {}, stale: 0 };
+  const result: AppointmentSweepResult = { due: 0, sent: 0, refused: {}, stale: 0, failed: 0 };
 
   /**
    * What is due and has not gone.
@@ -87,7 +91,7 @@ export async function sweepAppointmentsWith(
   result.due = due.length;
   if (!due.length) return result;
 
-  for (const reminder of due) {
+  result.failed = await eachOne(due, (r) => `reminder ${r.id}`, async (reminder) => {
     const appointment = await db.selectOne<AppointmentRow>('appointments', {
       id: reminder.appointment_id,
     });
@@ -104,34 +108,37 @@ export async function sweepAppointmentsWith(
     if (!appointment || appointment.status !== 'scheduled') {
       await db.deleteById('appointment_reminders', reminder.id);
       result.stale++;
-      continue;
+      return;
     }
 
-    const contact = await db.selectOne<{ phone: string | null; first_name: string | null }>(
+    const contact = await db.selectOne<{ phone: string | null; email: string | null; first_name: string | null }>(
       'contacts',
       { id: appointment.contact_id },
     );
-    if (!contact?.phone) {
-      // No number is not a refusal — there is nothing to refuse. Dropped
+    const channel = contact ? await channelFor(db, { ...contact, id: appointment.contact_id }, 'transactional') : 'sms';
+    const to = channel === 'email' ? contact?.email : contact?.phone;
+    if (!contact || !to) {
+      // No address is not a refusal — there is nothing to refuse. Dropped
       // rather than retried forever.
       await db.deleteById('appointment_reminders', reminder.id);
       result.stale++;
-      continue;
+      return;
     }
 
-    const send = deps.send ?? sendSms;
+    const send = deps.send ?? (channel === 'email' ? sendEmail : sendSms);
+    const words = render(reminder.body, {
+      firstName: contact.first_name,
+      startsAt: appointment.starts_at,
+      timezone: appointment.timezone,
+      location: appointment.location,
+    });
     const outcome = await send(
       { db, provider: deps.provider, now: () => now },
       {
         orgId: db.orgId,
         contactId: appointment.contact_id,
-        to: contact.phone,
-        body: render(reminder.body, {
-          firstName: contact.first_name,
-          startsAt: appointment.starts_at,
-          timezone: appointment.timezone,
-          location: appointment.location,
-        }),
+        to,
+        body: channel === 'email' ? withoutStopLine(words) : words,
         /**
          * Transactional, and that is not a loophole.
          *
@@ -155,18 +162,22 @@ export async function sweepAppointmentsWith(
        * is still ahead. A reminder whose moment has passed is not owed: "your
        * call is in two hours" arriving after the call is worse than silence,
        * which is the failure the quiet-hours retry would otherwise walk into
-       * for a 9am meeting.
+       * for a 9am meeting. Nor is one that can never go: no agreement to
+       * texts, a STOP, or a number that cannot receive them.
        */
-      if (new Date(appointment.starts_at).getTime() <= now.getTime()) {
+      if (
+        FINAL_REFUSALS.includes(outcome.reason) ||
+        new Date(appointment.starts_at).getTime() <= now.getTime()
+      ) {
         await db.deleteById('appointment_reminders', reminder.id);
         result.stale++;
       }
-      continue;
+      return;
     }
 
     await db.update('appointment_reminders', reminder.id, { sent_at: now.toISOString() });
     result.sent++;
-  }
+  });
 
   return result;
 }

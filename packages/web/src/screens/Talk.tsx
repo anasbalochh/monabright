@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { SessionView } from '../api.js';
+import { api, type SessionView } from '../api.js';
 import { Sage, useNarrow, type OrbState } from '../components/Sage.js';
 import { useSpeech } from '../speech.js';
 import { useVapi } from '../vapi.js';
@@ -41,8 +41,11 @@ export function Talk({
   onReview,
   onVoiceChange,
   onRefresh,
+  naturalVoice = false,
 }: {
   session: SessionView;
+  /** ElevenLabs is set up: Sage speaks in her natural voice. */
+  naturalVoice?: boolean;
   busy: boolean;
   voice: VoiceMode;
   /** Why the last thing sent did not get an answer. Shown where they are looking. */
@@ -60,7 +63,7 @@ export function Talk({
   const [missed, setMissed] = useState(false);
   const endRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const speech = useSpeech();
+  const speech = useSpeech(naturalVoice ? (text, around) => api.speak(session.id, text, around) : undefined);
   const call = useVapi(session.id, onRefresh);
 
   // How much of the transcript has already been read aloud. A ref, not state,
@@ -103,14 +106,19 @@ export function Talk({
     if (turn.role !== 'assistant') return;
 
     setMissed(false);
-    speech.say(turn.content, () => {
-      if (voice !== 'browser') return;
-      speech.hear(
-        (heard) => onSend(heard),
-        // Nothing usable came back — no mic, no permission, or silence.
-        () => setMissed(true),
-      );
-    });
+    speech.say(
+      turn.content,
+      () => {
+        if (voice !== 'browser') return;
+        speech.hear(
+          (heard) => onSend(heard),
+          // Nothing usable came back — no mic, no permission, or silence.
+          () => setMissed(true),
+        );
+      },
+      // Her first words, already made with the reply: she starts at once.
+      session.voice,
+    );
   }, [session.history.length, busy, voice]);
 
   /**

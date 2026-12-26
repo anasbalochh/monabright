@@ -30,6 +30,7 @@ function fakeDb(
     org?: Row | null;
     contact?: Row | null;
     settings?: Row | null;
+    suspension?: Row | null;
     consents?: Row[];
     messages?: Row[];
   },
@@ -37,7 +38,7 @@ function fakeDb(
    * The same clock the code under test is given.
    *
    * A row has to be stamped with the time of the send that wrote it, or the
-   * pacing window — one message a second — sees rows that are not in it.
+   * pacing window — one minute — sees rows that are not in it.
    */
   clock: () => Date = () => DAYTIME,
 ) {
@@ -100,10 +101,14 @@ function fakeDb(
 
   const db = {
     orgId: 'org-1',
-    async selectOne(table: string) {
+    async selectOne(table: string, match: Row = {}) {
+      if (table === 'messages') {
+        return messages.find((m) => Object.entries(match).every(([k, v]) => m[k] === v)) ?? null;
+      }
       if (table === 'orgs') return seed.org ?? null;
       if (table === 'contacts') return seed.contact ?? null;
       if (table === 'notification_settings') return seed.settings ?? null;
+      if (table === 'texting_suspensions') return seed.suspension ?? null;
       return null;
     },
     scoped(table: string, _cols: string, opts?: { head?: boolean }) {
@@ -125,6 +130,10 @@ function fakeDb(
     },
     async insert(table: string, row: Row) {
       if (table !== 'messages') return { id: `x${++n}` };
+      // messages_segments_check, which the real table has.
+      if (row.channel === 'sms' && !(Number(row.segments ?? 1) >= 1)) {
+        throw new Error('violates check constraint "messages_segments_check"');
+      }
       // The unique index on (org_id, idempotency_key), which is what makes a
       // redeploy mid-sequence safe. Without it here, the idempotency test
       // would pass against a database that has no such constraint.
@@ -199,6 +208,20 @@ describe('a text only leaves if every check passes', () => {
     expect(result.status).toBe('simulated');
     expect(p.sent).toHaveLength(1);
     expect(messages[0]!.status).toBe('simulated');
+  });
+
+  it('refuses everything from an agent Monabright AI has paused, and writes it down', async () => {
+    const { db, messages } = fakeDb({
+      org: ORG,
+      contact: CONTACT,
+      suspension: { id: 's1', active: true, reason: 'Texts sent without consent' },
+      consents: [CONSENT('marketing', true, '2026-01-01T00:00:00Z')],
+    });
+    const p = provider();
+    const result = await sendSms({ db, provider: p, now: () => DAYTIME }, MSG);
+    expect(result).toEqual({ status: 'refused', reason: 'texting_suspended' });
+    expect(messages[0]!.refused_reason).toBe('texting_suspended');
+    expect(p.sent).toHaveLength(0);
   });
 
   it('refuses with no consent on record, and writes the refusal down', async () => {
@@ -364,24 +387,25 @@ describe('a text only leaves if every check passes', () => {
     expect(result.status).toBe('simulated');
   });
 
-  it('paces at one a second, which is the carrier’s rule', async () => {
-    const { db } = fakeDb({
-      org: ORG,
-      contact: CONTACT,
-      consents: [CONSENT('marketing', true, '2026-01-01T00:00:00Z')],
-      messages: [
-        {
-          id: 'just_now',
+  it('paces at fifteen a minute for a sole proprietor, which is the carrier’s rule', async () => {
+    const after = async (already: number) => {
+      const { db } = fakeDb({
+        org: ORG,
+        contact: CONTACT,
+        consents: [CONSENT('marketing', true, '2026-01-01T00:00:00Z')],
+        messages: Array.from({ length: already }, (_, i) => ({
+          id: `just_now_${i}`,
           direction: 'out',
           channel: 'sms',
           status: 'sent',
           segments: 1,
-          created_at: new Date(DAYTIME.getTime() - 200).toISOString(),
-        },
-      ],
-    });
-    const result = await sendSms({ db, provider: provider(), now: () => DAYTIME }, MSG);
-    expect(result).toEqual({ status: 'refused', reason: 'rate_limited' });
+          created_at: new Date(DAYTIME.getTime() - 200 - i * 1000).toISOString(),
+        })),
+      });
+      return sendSms({ db, provider: provider(), now: () => DAYTIME }, MSG);
+    };
+    expect(await after(14)).toMatchObject({ status: 'simulated' });
+    expect(await after(15)).toEqual({ status: 'refused', reason: 'rate_limited' });
   });
 
   it('the same message twice reaches the carrier once', async () => {
@@ -390,10 +414,10 @@ describe('a text only leaves if every check passes', () => {
      * insert never reaches the carrier. This is what makes a redeploy in the
      * middle of a sequence safe rather than a double text.
      *
-     * A minute apart on purpose. Sent in the same second the pacing check
-     * refuses the second one — with the same `rate_limited` answer — and the
-     * case then proves nothing about idempotency at all. It passed that way
-     * for a while, and the mutation audit is what noticed.
+     * A minute apart on purpose, so that nothing but the key can be what
+     * stops the second one. Sent together, the pacing check once refused it
+     * first and the case proved nothing about idempotency. The mutation audit
+     * is what noticed.
      */
     let at = DAYTIME;
     const { db } = fakeDb(
@@ -411,7 +435,9 @@ describe('a text only leaves if every check passes', () => {
     const second = await sendSms({ db, provider: p, now: () => at }, MSG);
 
     expect(first.status).toBe('simulated');
-    expect(second).toEqual({ status: 'refused', reason: 'rate_limited' });
+    // The first attempt's answer, so whoever asked moves on. It used to be
+    // "rate limited", and the follow-up asked again every five minutes.
+    expect(second).toEqual(first);
     expect(p.sent).toHaveLength(1);
   });
 
@@ -438,9 +464,16 @@ const SETTINGS = {
   timezone: 'America/Chicago',
   quiet_hours: true,
   opted_out_at: null,
+  consent_at: '2026-12-01T00:00:00Z',
 };
 
 describe('the owner’s own alerts go through the same door', () => {
+  it('not until the agent has agreed to text alerts in the app', async () => {
+    const { db } = fakeDb({ org: ORG, settings: { ...SETTINGS, consent_at: null } });
+    const result = await notifyOwner({ db, provider: provider(), now: () => DAYTIME }, ALERT);
+    expect(result).toEqual({ status: 'refused', reason: 'notifications_off' });
+  });
+
   it('sends when the owner has switched them on', async () => {
     const { db, messages } = fakeDb({ org: ORG, settings: SETTINGS });
     const p = provider();
@@ -451,6 +484,14 @@ describe('the owner’s own alerts go through the same door', () => {
     // Who it is ABOUT, so the owner can act on it.
     expect(messages[0]!.contact_id).toBe('c1');
     expect(messages[0]!.audience).toBe('owner');
+  });
+
+  it('stops with the agent’s texting when Monabright AI has paused it: same number', async () => {
+    const { db } = fakeDb({ org: ORG, settings: SETTINGS, suspension: { id: 's1', active: true, reason: 'x' } });
+    const p = provider();
+    const result = await notifyOwner({ db, provider: p, now: () => DAYTIME }, ALERT);
+    expect(result).toEqual({ status: 'refused', reason: 'texting_suspended' });
+    expect(p.sent).toHaveLength(0);
   });
 
   it('no settings row means no alerts — stricter than a default-on flag', async () => {
@@ -523,12 +564,12 @@ describe('the owner’s own alerts go through the same door', () => {
     let at = DAYTIME;
     const { db } = fakeDb({ org: ORG, settings: SETTINGS }, () => at);
     const p = provider();
-    await notifyOwner({ db, provider: p, now: () => at }, ALERT);
+    const first = await notifyOwner({ db, provider: p, now: () => at }, ALERT);
 
     at = new Date(DAYTIME.getTime() + 60_000);
     const again = await notifyOwner({ db, provider: p, now: () => at }, ALERT);
 
-    expect(again).toEqual({ status: 'refused', reason: 'rate_limited' });
+    expect(again).toEqual(first);
     expect(p.sent).toHaveLength(1);
   });
 });

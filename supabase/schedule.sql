@@ -135,6 +135,16 @@ select cron.schedule('appointment-sweep', '*/5 * * * *', $$select public.poke_ap
 -- brings it back round until 8am.
 select cron.schedule('trigger-sweep', '7 * * * *', $$select public.poke_app('triggers', 50)$$);
 
+-- ------------------------------------------------------- carrier registration
+--
+-- Hourly. Moves each agent's registration on by one step: their own
+-- Messaging Service and brand, the campaign once the brand is approved, their
+-- own number once the campaign is approved. Carrier review is days to weeks,
+-- so nobody waits on the hour. Steps that cost money run only when the app's
+-- A2P_SUBMIT is "on"; checking on a submission is free and always runs.
+-- Not scheduled while the product is in testing: uncomment when going live.
+-- select cron.schedule('registration-step', '23 * * * *', $$select public.poke_app('registrations', 50)$$);
+
 -- ---------------------------------------------------------------------------
 -- CHECKING IT
 -- ---------------------------------------------------------------------------

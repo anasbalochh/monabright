@@ -410,8 +410,23 @@ export function withOwnerTargets(
   targets: Diagnosis['goals']['targets'],
 ): DashboardInput {
   const have = new Map((input.targets ?? []).map((t) => [t.key, t]));
+  /**
+   * The same target under another key. Seen live: the plan had
+   * "appointments_set" at 40 and the owner's goal came in as "appointments" at
+   * 40, so both went in and every card on the dashboard showed twice. Same
+   * label, or the same kind of count with the same number, is the same target.
+   * Two targets of one kind with different numbers (team and own premium)
+   * are both kept.
+   */
+  const label = (s: string) => s.trim().toLowerCase();
+  const already = (t: { key: string; label: string; target: number }) =>
+    [...have.values()].some(
+      (h) =>
+        label(h.label) === label(t.label) ||
+        (noun(h.key) !== '' && noun(h.key) === noun(t.key) && Number(h.target) === Number(t.target)),
+    );
   for (const t of targets) {
-    if (!have.has(t.key)) {
+    if (!have.has(t.key) && !already(t)) {
       have.set(t.key, {
         key: t.key,
         label: t.label,
@@ -579,6 +594,10 @@ export function submitPlanTool(
             : ((a.input ?? {}) as DashboardInput);
           a.input = {
             ...withTargets,
+            // Numbers the agent enters. Reading them from the agency's back
+            // office is not offered (client decision, 2026-12-14: the
+            // compliance risk of pulling agency data is not one to market).
+            source: 'manual',
             metrics: dashboardMetrics(
               (withTargets.targets ?? []).map((t) => t.key),
               Boolean(requested?.trackTeam),
@@ -648,11 +667,41 @@ export function submitPlanTool(
             a?.actionId === 'sequence.create' &&
             ((a.input as { steps?: { audience?: string }[] })?.steps ?? []).some((s) => s.audience === 'owner'),
         );
-        if (alerts && ownerPhone && !actions.some((a) => a?.actionId === 'notify.enable')) {
+        const notifying = actions.some((a) => a?.actionId === 'notify.enable');
+        if (alerts && ownerPhone && !notifying) {
           actions.push({
             actionId: 'notify.enable',
             input: { phone: ownerPhone, ...(ownerState ? { timezone: timezoneFor(ownerState) } : {}) },
           });
+        } else if (alerts && !ownerPhone && !notifying) {
+          /**
+           * No phone to alert, so no alerts.
+           *
+           * Sign-up does not ask for a phone. Seen on 2026-12-22: the new
+           * lead follow-up kept its alert step, the build refused the
+           * sequence for want of notification settings and rolled the whole
+           * build back, and the CRM was built again with no follow-up at all.
+           * Leads were added and nothing was ever sent. The messages to the
+           * lead matter more than the nudge to the owner, so the nudge goes.
+           */
+          for (const a of actions) {
+            if (a?.actionId !== 'sequence.create') continue;
+            const seq = (a.input ?? {}) as { steps?: { audience?: string; waitHours?: number }[] };
+            if (!seq.steps) continue;
+            // The alert's wait stays in the timeline: the message after it
+            // goes out when the template says, not a day early.
+            const kept: typeof seq.steps = [];
+            let carried = 0;
+            for (const s of seq.steps) {
+              if (s.audience === 'owner') {
+                carried += s.waitHours ?? 0;
+                continue;
+              }
+              kept.push(carried ? { ...s, waitHours: (s.waitHours ?? 0) + carried } : s);
+              carried = 0;
+            }
+            seq.steps = kept;
+          }
         }
       }
       // Triggers added before the plan is parsed, so they are part of it; a

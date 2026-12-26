@@ -1,13 +1,38 @@
-import { useEffect, useState } from 'react';
-import { account, api, needsSignIn, type AddOptions, type Identity, type SessionView } from './api.js';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import {
+  account,
+  api,
+  needsSignIn,
+  type AccountTerms,
+  type AddOptions,
+  type Board,
+  type Identity,
+  type SessionView,
+} from './api.js';
 import { Auth } from './screens/Auth.js';
 import { Landing } from './screens/Landing.js';
 import { Talk, type VoiceMode } from './screens/Talk.js';
-import { Results } from './screens/Results.js';
-import { Plan } from './screens/Plan.js';
-import { Leads } from './screens/Leads.js';
 
-type Screen = 'landing' | 'talk' | 'results' | 'plan' | 'leads' | 'auth';
+/**
+ * The screens after the conversation, loaded on their own so the landing page
+ * and the login form arrive with less to download. They are fetched as soon
+ * as the browser is idle, so by the time someone signs in they are there.
+ */
+const loadResults = () => import('./screens/Results.js');
+const loadPlan = () => import('./screens/Plan.js');
+const loadLeads = () => import('./screens/Leads.js');
+const loadAdmin = () => import('./screens/Admin.js');
+const Results = lazy(() => loadResults().then((m) => ({ default: m.Results })));
+const Plan = lazy(() => loadPlan().then((m) => ({ default: m.Plan })));
+const Leads = lazy(() => loadLeads().then((m) => ({ default: m.Leads })));
+const Admin = lazy(() => loadAdmin().then((m) => ({ default: m.Admin })));
+function warmScreens() {
+  const go = () => void Promise.all([loadLeads(), loadResults(), loadPlan()]).catch(() => {});
+  if ('requestIdleCallback' in window) window.requestIdleCallback(go, { timeout: 2500 });
+  else setTimeout(go, 1200);
+}
+
+type Screen = 'landing' | 'talk' | 'results' | 'plan' | 'leads' | 'auth' | 'admin';
 
 const STEPS: { key: Screen; label: string }[] = [
   { key: 'talk', label: 'Talk' },
@@ -34,7 +59,21 @@ function writeResume(value: Resume | null) {
   }
 }
 
+/** Out of a screen that keeps breaking: forgets the place, keeps the login. */
+export function leaveForStart() {
+  writeResume(null);
+  window.location.assign('/');
+}
+
 const ACCOUNT_REASON = 'Log in to open your CRM, or create an account and talk to Sage to build one.';
+
+/**
+ * The token in a password-reset link, read once as the page loads: the
+ * address is cleaned straight after, and an effect that runs twice must
+ * still find it.
+ */
+const RESET_TOKEN_AT_LOAD =
+  typeof window === 'undefined' ? '' : (new URLSearchParams(window.location.search).get('token') ?? '');
 
 export function App() {
   const [screen, setScreen] = useState<Screen>('landing');
@@ -44,14 +83,19 @@ export function App() {
     missingEnv: string[];
     vapiWebAvailable?: boolean;
     authAvailable?: boolean;
+    ttsAvailable?: boolean;
+    terms?: AccountTerms;
   } | null>(null);
   const [identity, setIdentity] = useState<Identity | null>(account.current());
+  useEffect(() => account.onEnded(() => setIdentity(null)), []);
   /** What to do once the owner has signed in, and where to go if they back out. */
   const [afterAuth, setAfterAuth] = useState<{
     reason: string;
     then(): void;
     back: Screen;
     mode: 'signup' | 'signin';
+    /** From a password-reset email's link: the form opens on a new password. */
+    resetToken?: string;
   } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -68,11 +112,32 @@ export function App() {
   const [voice, setVoice] = useState<VoiceMode>('off');
 
   useEffect(() => {
-    api.health().then(setHealth).catch(() => setHealth({ mode: 'demo', missingEnv: [] }));
+    warmScreens();
+    api
+      .health()
+      .then((h) => {
+        setHealth(h);
+        // Her voice is ready before she speaks: server awake, ElevenLabs connected.
+        if (h.ttsAvailable) void api.warm();
+      })
+      .catch(() => setHealth({ mode: 'demo', missingEnv: [] }));
     // /login and /signup are real addresses, so a link to either lands on the form.
     const path = window.location.pathname.replace(/\/+$/, '');
     if (path === '/login' || path === '/signup') {
       askToSignIn(ACCOUNT_REASON, openIfBuilt, 'landing', path === '/login' ? 'signin' : 'signup');
+      return;
+    }
+    // The link in a password-reset email. Its token stays in the address
+    // only until the form has it.
+    if (path === '/reset') {
+      const resetToken = RESET_TOKEN_AT_LOAD;
+      setAfterAuth({ reason: ACCOUNT_REASON, then: openIfBuilt, back: 'landing', mode: 'signin', resetToken });
+      setScreen('auth');
+      try {
+        window.history.replaceState(null, '', '/reset');
+      } catch {
+        // The address bar is a nicety.
+      }
       return;
     }
     /**
@@ -105,13 +170,23 @@ export function App() {
         setSession(s);
         setScreen(saved.screen === 'leads' && !s.board ? 'plan' : saved.screen);
       })
-      .catch(() => {
+      .catch((err) => {
+        // Only out of reach, not gone: said, and the next reload tries again.
+        const status = (err as { status?: number }).status;
+        if (status !== 404 && status !== 401) {
+          writeResume(saved);
+          setError((err as Error).message);
+          return;
+        }
         writeResume(null);
         // Expired, but they are signed in and were in their CRM: open it
         // again rather than leaving them on the landing page.
         if (saved.screen === 'leads' && account.current()) void openIfBuilt();
       });
   }, []);
+
+  /** The id of a session whose board was just read with the workspace. */
+  const freshBoard = useRef<string | null>(null);
 
   /**
    * The board, fresh from the database each time it is opened.
@@ -122,6 +197,12 @@ export function App() {
    */
   useEffect(() => {
     if (screen !== 'leads' || !session || session.mode !== 'live') return;
+    // The workspace call that opened this screen read the board a moment ago;
+    // reading it again straight away only made the first view of the CRM wait.
+    if (freshBoard.current === session.id) {
+      freshBoard.current = null;
+      return;
+    }
     let live = true;
     api
       .leads(session.id)
@@ -136,7 +217,7 @@ export function App() {
 
   // Remember where they are, so a reload can come back to it.
   useEffect(() => {
-    if (session && screen !== 'landing' && screen !== 'auth') writeResume({ id: session.id, screen });
+    if (session && screen !== 'landing' && screen !== 'auth' && screen !== 'admin') writeResume({ id: session.id, screen });
     if (!session) writeResume(null);
   }, [session?.id, screen]);
 
@@ -255,11 +336,11 @@ export function App() {
    * with accounts they sign in first. The server refuses a build without one
    * regardless; asking here just means the refusal is a form, not an error.
    */
-  const build = () => {
+  const build = (startOlder: boolean) => {
     const go = () =>
       guard(async () => {
         try {
-          const result = await api.build(session!.id);
+          const result = await api.build(session!.id, startOlder);
           setSession(result as SessionView);
         } catch (err) {
           if (!needsSignIn(err)) throw err;
@@ -283,6 +364,7 @@ export function App() {
     guard(async () => {
       const s = await api.workspace();
       if (!('id' in s)) throw new Error('Nothing is built on this account yet. Talk to Sage to build it.');
+      freshBoard.current = s.id;
       setSession(s);
       setScreen('leads');
     });
@@ -291,15 +373,24 @@ export function App() {
    * After signing in from the header: straight to the CRM when there is one.
    * An account with nothing built yet is not an error — it is somebody who
    * has not talked to Sage yet, and the landing page is where they start.
+   * One that could not be opened is, and says so: the bare landing page told
+   * an agent with a CRM that they had none.
    */
   const openIfBuilt = async () => {
     try {
       const s = await api.workspace();
       if (!('id' in s)) return setScreen('landing');
+      freshBoard.current = s.id;
       setSession(s);
       setScreen('leads');
-    } catch {
+    } catch (err) {
+      if (needsSignIn(err)) {
+        setIdentity(null);
+        askToSignIn('Your session ended. Log in again to open your CRM.', openIfBuilt, 'landing', 'signin');
+        return;
+      }
       setScreen('landing');
+      setError((err as Error).message);
     }
   };
 
@@ -310,17 +401,20 @@ export function App() {
   };
 
   // The board is session state like everything else, so these just replace it.
+  // Both throw what went wrong: the form they came from is what has to say it.
+  const onBoard = async (ask: Promise<Board>): Promise<Board> => {
+    setBusy(true);
+    try {
+      const board = await ask;
+      setSession((s) => (s ? { ...s, board } : s));
+      return board;
+    } finally {
+      setBusy(false);
+    }
+  };
   const addLead = (name: string, contact: string, agreed: { sms: boolean; email: boolean }, options?: AddOptions) =>
-    guard(async () => {
-      const board = await api.addLead(session!.id, name, contact, agreed, options);
-      setSession({ ...session!, board });
-    });
-
-  const moveLead = (leadId: string, stage: string) =>
-    guard(async () => {
-      const board = await api.moveLead(session!.id, leadId, stage);
-      setSession({ ...session!, board });
-    });
+    onBoard(api.addLead(session!.id, name, contact, agreed, options));
+  const moveLead = (leadId: string, stage: string) => onBoard(api.moveLead(session!.id, leadId, stage));
 
   const restart = () => {
     setVoice('off');
@@ -331,6 +425,9 @@ export function App() {
   };
 
   const mode = session?.mode ?? health?.mode ?? 'demo';
+  // Unknown until the server answers. A cold first load showed "Demo" and the
+  // demo note on the live site until /api/health came back.
+  const modeKnown = Boolean(session || health);
 
   return (
     <div className="shell">
@@ -339,7 +436,7 @@ export function App() {
           <span className="dot" />
           Monabright
         </span>
-        {screen !== 'landing' && screen !== 'auth' && (
+        {screen !== 'landing' && screen !== 'auth' && screen !== 'admin' && (
           <div className="steps">
             {STEPS.map((s, i) => (
               <span key={s.key} style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -364,6 +461,11 @@ export function App() {
             {identity ? (
               <>
                 <span>{identity.email}</span>
+                {identity.platformAdmin && (
+                  <button className="linkish" onClick={() => setScreen(screen === 'admin' ? 'landing' : 'admin')}>
+                    {screen === 'admin' ? 'Close agents' : 'Agents'}
+                  </button>
+                )}
                 <button className="linkish" onClick={signOut}>
                   Sign out
                 </button>
@@ -386,7 +488,7 @@ export function App() {
             )}
           </span>
         )}
-        <span className={`tag ${mode}`}>{mode === 'live' ? 'Live' : 'Demo'}</span>
+        {modeKnown && <span className={`tag ${mode}`}>{mode === 'live' ? 'Live' : 'Demo'}</span>}
       </header>
 
       {screen === 'auth' && afterAuth && (
@@ -394,6 +496,8 @@ export function App() {
           key={afterAuth.mode}
           reason={afterAuth.reason}
           initialMode={afterAuth.mode}
+          resetToken={afterAuth.resetToken || undefined}
+          terms={health?.terms}
           onDone={(who) => {
             setIdentity(who);
             leaveAuth(afterAuth.back);
@@ -403,9 +507,12 @@ export function App() {
         />
       )}
 
+      <Suspense fallback={null}>
+      {screen === 'admin' && identity?.platformAdmin && <Admin />}
+
       {screen === 'landing' && (
         <Landing
-          mode={mode}
+          mode={modeKnown ? mode : 'live'}
           missingEnv={health?.missingEnv ?? []}
           starting={busy}
           error={error}
@@ -424,6 +531,7 @@ export function App() {
           onReview={() => setScreen('results')}
           onVoiceChange={setVoice}
           onRefresh={refresh}
+          naturalVoice={Boolean(health?.ttsAvailable)}
         />
       )}
 
@@ -467,6 +575,7 @@ export function App() {
           sessionId={session.mode === 'live' ? session.id : undefined}
           onAdd={addLead}
           onMove={moveLead}
+          onBoard={(board) => setSession((s) => (s ? { ...s, board } : s))}
           // Straight into a conversation with Sage, talking — not a landing
           // page to click through first.
           onBack={() => {
@@ -476,6 +585,7 @@ export function App() {
         />
         </div>
       )}
+      </Suspense>
     </div>
   );
 }

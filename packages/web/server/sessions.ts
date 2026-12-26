@@ -48,6 +48,8 @@ export interface Lead {
   createdAt: number;
   /** Absent on seeded samples; present on anyone who came through the form. */
   consents?: ConsentRecord[];
+  /** They replied STOP or unsubscribed. Nothing goes to them, whatever they agreed to before. */
+  optedOut?: boolean;
   /** False for a contact who is not on the sales pipeline — a recruit, say. */
   onPipeline?: boolean;
   /** Values for the fields the build defined, e.g. { recruit_date: '2026-10-01' }. */
@@ -69,6 +71,18 @@ export interface Board {
   leads: Lead[];
   /** Fields the build added, so the owner can fill them in. */
   fields?: ContactField[];
+  /** The follow-ups a new lead goes into, by name. */
+  starts?: string[];
+  /** Those of them the agent has paused. */
+  paused?: string[];
+  /** On the answer to adding or moving a lead: which one, and what that set off. */
+  did?: {
+    leadId: string;
+    /** The follow-ups it started. */
+    started?: string[];
+    /** The first message, when it was to go at once. */
+    first?: { sent: 'sms' | 'email' | null; problem: string | null } | null;
+  };
 }
 
 export interface Turn {
@@ -93,13 +107,22 @@ export interface Session {
   scriptAttempt: number;
   /** Set once the owner has read the Diagnosis and approved it. */
   approved?: Diagnosis;
-  plan?: { plan: BuildPlan; lines: string[] };
+  plan?: {
+    plan: BuildPlan;
+    lines: string[];
+    /** People already in the CRM this plan would move or start a follow-up for. */
+    older?: { carried: number; waiting: number };
+  };
   built?: {
     ok: boolean;
     effects: Effect[];
     failedAt?: { actionId: string; error: string };
-    /** What text messages are waiting on, when the registration could not go yet. */
+    /** This build has texts, and the carriers have not approved this business yet. */
+    textsWait?: boolean;
+    /** What the registration still needs, when it could not go yet. */
     onHold?: string | null;
+    /** People from before this build: moved onto its pipeline, and put into its follow-up. */
+    older?: { carried: number; started: number };
   };
   /** Ids of the agent_runs rows this conversation produced. Live mode only. */
   runIds: string[];
@@ -147,6 +170,18 @@ export interface Session {
  * needs.
  */
 const sessions = new Map<string, Session>();
+
+/**
+ * Each session as it was last read or written, so a request that changed
+ * nothing (opening the CRM, reading leads) does not write it back. It is
+ * still written every so often, so the hour-long expiry keeps sliding.
+ */
+const saved = new Map<string, string>();
+const REFRESH_MS = 10 * 60 * 1000;
+function fingerprint(session: Session): string {
+  const { touchedAt: _, ...rest } = toStored(session);
+  return JSON.stringify(rest);
+}
 
 /** Sessions are conversations, not accounts. An hour is generous for one. */
 const TTL_MS = 60 * 60 * 1000;
@@ -208,6 +243,15 @@ export function sessionForCall(callId: string, mode: Mode): Session {
  * Async now, which is the whole point: the answer may be a round trip away.
  * Every caller awaits it.
  */
+/**
+ * This instance's copy, without asking the database. Only for what never
+ * changes once set (whose conversation it is) — anything else reads fresh.
+ */
+export function peekSession(id: string): Session | undefined {
+  sweep();
+  return sessions.get(id);
+}
+
 export async function getSession(id: string): Promise<Session | undefined> {
   sweep();
   /**
@@ -227,6 +271,7 @@ export async function getSession(id: string): Promise<Session | undefined> {
 
   const session = revive(stored);
   sessions.set(session.id, session);
+  saved.set(session.id, fingerprint(session));
   return session;
 }
 
@@ -243,6 +288,9 @@ export async function getSession(id: string): Promise<Session | undefined> {
 export async function persist(id: string): Promise<void> {
   const session = sessions.get(id);
   if (!session || !persistent()) return;
+  const now = fingerprint(session);
+  const fresh = Date.now() - (session.touchedAt ?? session.createdAt) < REFRESH_MS;
+  if (saved.get(id) === now && fresh) return;
 
   try {
     await writeSession({
@@ -259,6 +307,7 @@ export async function persist(id: string): Promise<void> {
        */
       expiresAt: new Date(touch(session) + TTL_MS),
     });
+    saved.set(id, now);
   } catch (err) {
     console.error(`could not save session ${id}:`, err instanceof Error ? err.message : err);
   }
@@ -310,6 +359,7 @@ function touch(session: Session): number {
 function sweep(): void {
   const cutoff = Date.now() - TTL_MS;
   for (const [id, s] of sessions) if ((s.touchedAt ?? s.createdAt) < cutoff) sessions.delete(id);
+  for (const id of saved.keys()) if (!sessions.has(id)) saved.delete(id);
   // Call ids outlive nothing: drop any that no longer point at a session, or
   // the map grows for the life of the process.
   for (const [callId, id] of byCall) if (!sessions.has(id)) byCall.delete(callId);

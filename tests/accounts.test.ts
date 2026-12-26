@@ -122,6 +122,65 @@ describe('building needs an account', () => {
   });
 });
 
+describe('what costs money needs an account', () => {
+  // A demo conversation is open to anybody who finds the address, and it was
+  // enough to have Sage's paid voice read out any text, 40,000 characters a
+  // conversation, as many conversations as they liked.
+  const paid = () => {
+    const real = globalThis.fetch;
+    const asked: string[] = [];
+    globalThis.fetch = (async (url: string) => {
+      asked.push(String(url));
+      return new Response(new Uint8Array([1]), { status: 200 });
+    }) as typeof fetch;
+    process.env.ELEVENLABS_API_KEY = 'test-key-not-used';
+    return {
+      asked,
+      done: () => {
+        globalThis.fetch = real;
+        delete process.env.ELEVENLABS_API_KEY;
+      },
+    };
+  };
+
+  it('a stranger gets no paid voice, with the reply or on request', async () => {
+    const api = paid();
+    try {
+      const started = await call('POST', '/api/sessions', { mode: 'demo' });
+      expect(started.status).toBe(200);
+      expect((started.body as { voice?: unknown }).voice).toBeUndefined();
+      const spoken = await call('POST', `/api/sessions/${(started.body as { id: string }).id}/speak`, { text: 'Read my whole book.' });
+      expect(spoken.status).toBe(401);
+      expect(api.asked).toHaveLength(0);
+    } finally {
+      api.done();
+    }
+  });
+
+  it('an agent in their own CRM still gets it', async () => {
+    const api = paid();
+    try {
+      const mine = (await call('POST', '/api/workspace', {}, as('token-a'))).body as { id: string };
+      const spoken = await call('POST', `/api/sessions/${mine.id}/speak`, { text: 'Hello Tunde.' }, as('token-a'));
+      expect(spoken.status).toBe(200);
+      expect(api.asked).toHaveLength(1);
+    } finally {
+      api.done();
+    }
+  });
+
+  it('a stranger cannot have us place a phone call, or open a browser call', async () => {
+    expect((await call('POST', '/api/voice/call', { phoneNumber: '+15551234567' })).status).toBe(401);
+    const started = (await call('POST', '/api/sessions', { mode: 'demo' })).body as { id: string };
+    expect((await call('POST', `/api/voice/web/${started.id}/grant`, {})).status).toBe(401);
+  });
+
+  it('nor can one agent open a call on another agent’s conversation', async () => {
+    const mine = (await call('POST', '/api/workspace', {}, as('token-a'))).body as { id: string };
+    expect((await call('POST', `/api/voice/web/${mine.id}/grant`, {}, as('token-b'))).status).toBe(403);
+  });
+});
+
 describe('coming back to a CRM already built', () => {
   it('needs a sign-in', async () => {
     expect((await call('POST', '/api/workspace', {})).status).toBe(401);

@@ -22,11 +22,9 @@ schema-validated, shown to the owner in plain English, then applied by
 deterministic, idempotent code. Neither agent touches the database or an
 external API.
 
-The same split repeats twice more:
+The same split repeats on the dashboard:
 
 - **Dashboard** — code computes every number, the model writes the sentence.
-- **Extraction** — code reads from a stored page map, the model repairs the map
-  when it breaks, code verifies the repair before trusting it.
 
 Everywhere the answer must be correct, code owns it. Everywhere the input is
 messy or the output is language, the model owns it.
@@ -133,7 +131,6 @@ interface MessageProvider { send(msg), campaignStatus(orgId) }
 interface DataSource { latestSnapshot(orgId), history(orgId, range) }
   ManualSource     Agent enters their own numbers. The dashboard is the
                    finished dashboard reading a real snapshot store.
-  WfgSource        Playwright + page maps writing the same Snapshot.
 ```
 
 ---
@@ -239,10 +236,8 @@ a fact about someone's pay.
 **The dashboard** is a saved question, not a page: which signals to compute and
 where the numbers come from. `packages/shared/src/insight.ts` does the
 arithmetic and is unit tested; the model only writes the sentence over the top.
-The source defaults to `manual` — WFG has no public API, and a dashboard the
-agent fills in themselves says something true on day one, where one waiting on a
-scraper says nothing. Switching it to `wfg` later changes where snapshots come
-from and nothing else.
+The numbers are always the ones the agent enters. Reading them from WFG's back
+office is not offered (the client's decision, 2026-12-14, for compliance).
 
 Targets are written with the dashboard, and only targets the owner stated out
 loud. `origin` is always `agent`, never `imo`, because we have read nothing from
@@ -250,7 +245,7 @@ an IMO.
 
 **Email follow-up** runs through `sendEmail`, a separate chokepoint from
 `sendSms`, because the rules genuinely differ: no A2P campaign check (10DLC is
-a carrier registration for texts), no segment cap or per-second pacing (both are
+a carrier registration for texts), no segment cap or pacing (both are
 SMS billing concepts), and no quiet hours (an email at 10pm sits in an inbox; a
 text wakes someone up). What does carry over is consent recorded for the email
 channel specifically, STOP, and the idempotency key.
@@ -837,5 +832,4 @@ Live mode itself is still unproven end to end — every write it makes is
 verified against the real schema, but the model call on that path has not run,
 because it needs `ANTHROPIC_API_KEY` and `SUPABASE_SERVICE_ROLE_KEY`.
 
-Next: the CRM surfaces, and the life module — WFG extraction, targets, and the
-insight dashboard.
+WFG data is not pulled in, by the client's decision.

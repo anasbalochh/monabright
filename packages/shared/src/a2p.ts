@@ -228,7 +228,7 @@ export function registrationGaps(input: RegistrationInput): Gap[] {
  * Deliberately crude, and erring towards refusing. A false positive costs a
  * conversation; a false negative costs the client a carrier review cycle.
  */
-function isPubliclyReachable(url: string): boolean {
+export function isPubliclyReachable(url: string): boolean {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -248,6 +248,14 @@ function isPubliclyReachable(url: string): boolean {
   return true;
 }
 
+/** What a registration is waiting on, as the agent reads it: theirs first. */
+export function gapsText(gaps: Gap[]): string | null {
+  if (!gaps.length) return null;
+  return [...gaps.filter((g) => g.blocks === 'owner'), ...gaps.filter((g) => g.blocks === 'build')]
+    .map((g) => g.says)
+    .join('\n');
+}
+
 /** Ready to send? Sugar over registrationGaps, for a call site that only asks. */
 export const canRegister = (input: RegistrationInput): boolean =>
   registrationGaps(input).length === 0;
@@ -263,6 +271,100 @@ export const canRegister = (input: RegistrationInput): boolean =>
  */
 export function expectedTier(entityType: string | null | undefined, hasEin: boolean) {
   if (!entityType) return 'unregistered' as const;
-  if (entityType === 'sole_proprietor') return 'sole_proprietor' as const;
-  return hasEin ? ('standard' as const) : ('unregistered' as const);
+  if (entityType === 'sole_proprietor' && !hasEin) return 'sole_proprietor' as const;
+  return hasEin ? ('low_volume_standard' as const) : ('unregistered' as const);
+}
+
+/** True when an EIN was given: nine digits, however they were typed. */
+export const hasEin = (ein: string | null | undefined): boolean =>
+  String(ein ?? '').replace(/\D/g, '').length === 9;
+
+/**
+ * Which registration an agent gets, decided once, here.
+ *
+ * Twilio's rule, from its Sole Proprietor guide: that registration is "only
+ * intended for customers in the US and Canada who do not have a tax ID". A
+ * sole proprietor who has an EIN, and every LLC (all US LLCs have one), must
+ * register as a Low-Volume Standard brand instead, and one registered the
+ * wrong way pays the fees again and re-registers.
+ *
+ * Everyone with an EIN gets Low-Volume Standard: a few thousand texts a day is
+ * what an agent sends, and it is the cheaper campaign ($1.50 a month against
+ * $10 for a standard one).
+ */
+export function registrationKind(
+  entityType: string | null | undefined,
+  ein: string | null | undefined,
+): 'sole_proprietor' | 'low_volume' {
+  return entityType === 'sole_proprietor' && !hasEin(ein) ? 'sole_proprietor' : 'low_volume';
+}
+
+/**
+ * The sending tier an agent is sized against before their registration comes
+ * back. Never 'unregistered': that tier allows nothing, and a sequence sized
+ * against it could not be built at all. A registration that cannot go ahead
+ * (an LLC with no EIN) is stopped by registrationGaps, not by this.
+ */
+export function claimedTier(
+  entityType: string | null | undefined,
+  ein: string | null | undefined,
+): 'sole_proprietor' | 'low_volume_standard' {
+  return registrationKind(entityType, ein) === 'sole_proprietor' ? 'sole_proprietor' : 'low_volume_standard';
+}
+
+/** The positions Twilio accepts for the person registering a business with an EIN. */
+export const JOB_POSITIONS = ['CEO', 'Director', 'GM', 'VP', 'CFO', 'General Counsel', 'Other'] as const;
+
+/** Twilio's limit on a campaign's description of how people opt in. */
+const MESSAGE_FLOW_MAX = 2048;
+
+/**
+ * How people opt in, as the carriers are told it.
+ *
+ * The Builder writes the first sentence or two, because that is a judgement
+ * about this business. The rest is fact, so code writes it: where the form is,
+ * that both boxes are optional and unticked, and the exact wording beside each
+ * one. A reviewer looks for all of that here, and our first campaign was
+ * refused for a missing opt-in path (Twilio 30909).
+ *
+ * If the two together run over Twilio's limit, it is the Builder's sentences
+ * that are cut, never a fact.
+ */
+export function messageFlow(input: {
+  description: string;
+  formUrl: string;
+  marketingText: string;
+  transactionalText: string;
+  privacyUrl: string;
+  termsUrl: string;
+}): string {
+  const facts = [
+    `People opt in on our contact form at ${input.formUrl}.`,
+    'It has two separate checkboxes. Both are optional and unticked, and the form can be sent without them.',
+    `Checkbox 1, texts about coverage and offers: "${input.marketingText.trim()}"`,
+    `Checkbox 2, texts about their enquiry and appointments: "${input.transactionalText.trim()}"`,
+    `Privacy Policy: ${input.privacyUrl}`,
+    `Terms of Service: ${input.termsUrl}`,
+  ].join(' ');
+  const room = MESSAGE_FLOW_MAX - facts.length - 1;
+  const own = input.description.trim();
+  if (room < 40) return facts.slice(0, MESSAGE_FLOW_MAX);
+  return `${own.length > room ? `${own.slice(0, room - 3).trimEnd()}...` : own} ${facts}`;
+}
+
+/**
+ * The samples a campaign is reviewed on, from the messages that were built.
+ *
+ * The words are the real ones. Only the merge fields change, to the square
+ * brackets Twilio asks for: "Hi {{first_name}}" is "Hi [first name]". Twilio
+ * refuses a sample under 20 or over 1,024 characters, so those are left out
+ * rather than sent to fail, and it takes at most five.
+ */
+export function campaignSamples(bodies: string[]): string[] {
+  return bodies
+    .map((body) =>
+      body.replace(/\{\{?\s*([a-z0-9_]+)\s*\}?\}/gi, (_, name: string) => `[${name.replace(/_/g, ' ')}]`).trim(),
+    )
+    .filter((body) => body.length >= 20 && body.length <= 1024)
+    .slice(0, 5);
 }
